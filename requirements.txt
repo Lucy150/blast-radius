@@ -1,0 +1,5 @@
+# Python packages this project needs. Install with: pip install -r requirements.txt
+relate-db==1.3.0   # Relate: the embedded Cypher graph database
+PyYAML==6.0.3      # reads Kubernetes YAML files
+rich==15.0.0       # coloured trees and tables in the terminal
+pytest==9.1.1      # runs the tests in tests/

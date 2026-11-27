@@ -1,0 +1,12 @@
+# pyproject.toml - project settings read by Python tools.
+
+[project]
+name = "blast-radius"
+version = "0.1.0"
+description = "What breaks if I change this Kubernetes resource? A Relate graph answers."
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+# Let tests do "from blast_radius import ..." when pytest runs from the project root.
+pythonpath = ["."]
+testpaths = ["tests"]

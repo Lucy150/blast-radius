@@ -1,0 +1,18 @@
+# Based on Google's Online Boutique (GoogleCloudPlatform/microservices-demo, release/kubernetes-manifests.yaml)
+# Copyright 2025 Google LLC. Licensed under the Apache License, Version 2.0.
+# MODIFIED for the Blast Radius project: see sample-app/README.md for the list of changes.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cartservice
+  labels:
+    app: cartservice
+spec:
+  type: ClusterIP
+  selector:
+    app: cartservice
+  ports:
+  - name: grpc
+    port: 7070
+    targetPort: 7070

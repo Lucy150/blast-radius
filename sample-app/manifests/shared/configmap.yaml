@@ -1,0 +1,10 @@
+# Written for the Blast Radius project (not part of Online Boutique).
+# Shared by several services, so it lives in shared/ instead of a service folder.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-settings
+data:
+  DEFAULT_CURRENCY: USD
+  FREE_SHIPPING_THRESHOLD: "50"

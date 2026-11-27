@@ -1,0 +1,19 @@
+# Files Git should NOT track.
+# (In .gitignore, comments must be on their own line.)
+
+# Your local virtual environment - everyone creates their own
+.venv/
+CLAUDE.md
+AI_USAGE.md
+# Python's compiled cache files
+__pycache__/
+*.pyc
+
+# pytest's cache
+.pytest_cache/
+
+# Personal editor settings, except the shared settings file we keep on purpose
+.vscode/*
+!.vscode/settings.json
+
+# NOTE: data/blast-radius.rl is NOT ignored - judges need to inspect it.
