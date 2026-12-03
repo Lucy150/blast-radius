@@ -73,6 +73,8 @@ spec:
           value: adservice:9555
         - name: SHOPPING_ASSISTANT_SERVICE_ADDR
           value: shoppingassistantservice:80
+        - name: AUTH_SERVICE_ADDR
+          value: auth-service:8080
         - name: ENABLE_PROFILER
           value: '0'
         resources:

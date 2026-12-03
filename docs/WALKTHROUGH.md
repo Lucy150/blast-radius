@@ -10,7 +10,9 @@ the *ideas* behind them and the parts that are hard to read alone.
 
 ```
 sample-app/manifests/*.yaml        (Kubernetes YAML: the input)
-        │  parse.load_resources()   reads files -> Python dicts
+sample-app/workflows/*.yml         (GitHub Actions pipelines: optional input)
+        │  parse.load_resources()   reads manifest files -> Python dicts
+        │  parse.load_workflows()   reads workflow files -> {name: dict}
         │  parse.extract_facts()    dicts -> Nodes + Edges ("facts")
         ▼
 graph.load_facts()                  writes facts into Relate with Cypher
@@ -25,7 +27,7 @@ cli.py                              prints a tree, or JSON with --json
 Each step is in its own file so you can test and change it on its own.
 
 ### Graph words you need
-- **Node**: a thing. Here: a Deployment, Service, Secret, ConfigMap, ServiceAccount, Ingress, Image or Team.
+- **Node**: a thing. Here: a Deployment, Service, Secret, ConfigMap, ServiceAccount, Ingress, Image, Team, Workflow (a CI pipeline file) or Action (a GitHub Action at one version, e.g. `actions/checkout@v4`).
 - **Label**: the node's type, written `:Deployment`.
 - **Relationship** (edge): an arrow between two nodes with a type, written `-[:USES]->`.
 - **Property**: a key/value stored on a node or relationship, e.g. `name: "cartservice"`.
@@ -51,6 +53,8 @@ a join for every hop.
 | `.gitignore` | Files Git ignores: `.venv/`, caches. In this file, comments must be on their own line. `data/blast-radius.rl` is deliberately **not** ignored. |
 | `LICENSE` | MIT. You can change it (Apache-2.0 is also encouraged). |
 | `data/blast-radius.rl` | Created by `ingest`. Commit it for the judges. |
+| `docs/index.html` | The showcase web page, created by `python -m blast_radius site`. GitHub Pages serves it. Don't edit it by hand: edit `blast_radius/site_template.html` and re-run `site`. |
+| `docs/screenshot.png` | Picture of the page, shown at the top of the README. |
 
 ---
 
@@ -117,6 +121,29 @@ checks. This is exactly how Kubernetes decides which pods get a Service's traffi
 The same node can be added twice (e.g. the same Image used by two Deployments). That's fine:
 `graph.py` uses `MERGE`, which never creates duplicates.
 
+### CI workflows: `load_workflows`, `image_repo`, pass 3
+- `load_workflows(folder)` reads each `*.yml` directly in the folder (GitHub ignores subfolders
+  of `.github/workflows`, so we do too) and keeps those with a `jobs:` key. The workflow's
+  name in the graph is the file name without `.yml`. A missing folder returns `{}`, so
+  workflows are optional.
+- `image_repo("ghcr.io/shop/cart:1.0.0")` → `"ghcr.io/shop/cart"`. Why: a pipeline pushes a new
+  tag on every commit (`:${{ github.sha }}`), while the Deployment pins `:1.0.0`. They only
+  agree on the **repository**. The function cuts at the last `:` only if it comes after the
+  last `/`, so the port in `localhost:5000/cart` is kept. Every Image node now stores `repo`.
+- **Pass 3** (`_extract_workflow_facts`) runs after passes 1 and 2 because it needs the Image
+  nodes. For each workflow:
+  - a job with `uses:` calls a **reusable workflow**: add `REUSES`. If it passes `with: image:`,
+    this workflow is the one that builds that image.
+  - each step with `uses:` adds an `Action` node and `USES_ACTION`. The version is part of the
+    name, so `actions/checkout@v3` and `@v4` are different nodes.
+  - images come from `docker/build-push-action`'s `tags`, or from `docker build -t <image>` inside
+    `run:` (found with the regular expression `DOCKER_BUILD_TAG`). Values that are only a
+    `${{ ... }}` expression are skipped: we can't know them without running the workflow.
+  - `BUILDS` goes to every Image with the same repo. If no Deployment runs that repo, an Image
+    node with `deployed: false` is created: a pipeline nobody deploys from.
+- YAML gotcha: PyYAML reads an unquoted `on:` key as the boolean `True` (YAML 1.1 rule). We never
+  read `on`, so it doesn't matter here, but it's why the generated files say `'on':`.
+
 ---
 
 ## 5. `blast_radius/graph.py`: facts → Relate
@@ -142,7 +169,8 @@ only allows names from a fixed list.
    ```
    `MERGE` = "match this pattern, or create it if it isn't there".
    `+=` adds or updates properties without removing other ones.
-   Images and Teams match on `name` only (`GLOBAL_LABELS`), because they aren't in a namespace.
+   Images, Teams, Workflows and Actions match on `name` only (`GLOBAL_LABELS`), because they
+   aren't in a Kubernetes namespace.
 3. **Edges**: grouped by (source label, type, target label):
    ```cypher
    UNWIND $rows AS row
@@ -182,6 +210,16 @@ RETURN DISTINCT d.name AS name ORDER BY name
 The arrow `<-[:USES]-` points left, because the Deployment uses the Secret.
 `DISTINCT` removes duplicates (a Deployment may use the Secret twice).
 
+For a **Workflow** the pattern is longer:
+```cypher
+MATCH (t:Workflow {name: $name})<-[:REUSES*0..5]-(:Workflow)-[:BUILDS]->(:Image)<-[:RUNS]-(d:Deployment)
+```
+Read it right to left: Deployments that run an Image that some Workflow builds, where that
+Workflow reuses the target through **0 to 5** `REUSES` hops. `*0..5` allows **zero** hops, and
+then the middle `(:Workflow)` is the target itself. So one pattern covers both "this pipeline
+builds it" and "a pipeline that reuses this shared workflow builds it". For an **Action**, the
+pattern starts with `<-[:USES_ACTION]-(:Workflow)` and continues the same way.
+
 ### `upstream_callers`: variable-length paths
 ```cypher
 MATCH p = (up:Deployment)-[:DEPENDS_ON*1..10]->(d:Deployment)
@@ -200,8 +238,14 @@ reachable from the internet? `r.host` reads a property stored on the relationshi
 ### `owning_teams`
 `collect(d.name)` gathers names into a list per team, a bit like SQL `GROUP BY`.
 
+### `build_pipelines`
+`(w:Workflow)-[:BUILDS]->(:Image)<-[:RUNS]-(d:Deployment)`: the pipelines that build the
+directly affected Deployments, i.e. the ones you run to ship a fix. `collect(DISTINCT d.name)`
+gathers the names per workflow without repeats. A Deployment on a public image (postgres)
+has none.
+
 ### `impact(conn, target)`
-Calls the four functions above and returns one dict. The CLI prints this dict,
+Calls the functions above and returns one dict. The CLI prints this dict,
 and later the AI agent can use it too.
 
 ### `missing_dependencies`
@@ -219,19 +263,57 @@ and later the AI agent can use it too.
 - `try / except / finally` in `cmd_impact`: on a bad target, print the error and exit with code 2.
   `finally` closes the database either way.
 - `sys.exit(2)`: a non-zero exit code tells scripts and CI that something failed.
-- `cmd_demo` runs ingest, then three example reports, then the missing check.
+- `ingest` and `demo` take `--workflows <folder>` (default `sample-app/workflows`). For a real
+  repo use `--workflows .github/workflows`.
+- `cmd_demo` runs ingest, then four example reports (a small Secret, a shared database Secret,
+  the shared build workflow, an old action version), then the missing check.
 
 ---
+
+## 7b. `blast_radius/site.py` + `site_template.html`: the showcase page
+
+Judges won't all clone and run the project, so we give them a web page. GitHub Pages only
+serves static files: it can't run Python or open the `.rl` file. So `site.py` asks the
+graph every question **in advance** and saves the answers inside the page.
+
+- `build_data(conn)`:
+  1. finds every Secret, ConfigMap, Deployment, Workflow and Action
+     (`WHERE labels(n)[0] IN $labels`);
+  2. runs `queries.impact()` for each one, the **same function** the CLI uses, and stores the
+     Cypher text from `queries.direct_query()` so the page can show what ran;
+  3. exports all `DEPENDS_ON` arrows (to draw the diagram) and team owners (for hover text);
+  4. computes two findings: `unbuilt_images` and `outdated_actions`.
+- `unbuilt_images` introduces **`OPTIONAL MATCH`**: like `MATCH`, but if nothing matches the row
+  is kept with `w = null` (SQL's LEFT JOIN). `count(w)` is then 0 for images no workflow builds.
+  "Ours" means the image's registry is one our pipelines push to, so `postgres:16.4` is not flagged.
+- `outdated_actions` groups `owner/action@vN` by name and reports versions below the highest one in use.
+- `render(data)` turns the dict into JSON and puts it where the template says
+  `/*__BLAST_DATA__*/null`. `.replace("</", "<\/")` stops a name containing `</script>` from
+  ending the script early.
+- `queries.direct_query()` and `queries.UPSTREAM_QUERY` were pulled out of their functions so the
+  page displays exactly the text that runs. The functions behave the same as before.
+
+The template is one HTML file with CSS and plain JavaScript (no libraries):
+- `renderStatic()` fills in the numbers, scenario buttons, dropdown, findings and run commands.
+- `select(key)` shows one report: headline, number cards, team/pipeline/URL lists and the Cypher.
+  It also sets the URL to `#secret/...`, so you can share a link to one scenario.
+- `drawRipple(r)` draws the diagram in SVG: one column for the change, one for directly affected
+  services, one per hop of callers, one for public URLs. Lines are drawn between neighbouring
+  columns using the `DEPENDS_ON` data. Clicking a service selects `deployment/<name>`.
+- Colours are CSS variables, with a dark set under `prefers-color-scheme: dark`.
 
 ## 8. Tests (`tests/`)
 
 Run `pytest` (or use the beaker icon in VS Code).
 - `test_parse.py` tests the parser alone. No database needed.
-- `test_impact.py` uses a **fixture** (`@pytest.fixture def conn`). pytest runs it before each
-  test that has a `conn` argument. It builds the graph in `":memory:"`, `yield`s it to the
-  test, then closes it.
+- `test_impact.py` uses a **fixture** (`@pytest.fixture def conn`). It builds the graph
+  (manifests + workflows) in `":memory:"`, `yield`s it to the tests, then closes it.
+  `scope="module"` means it is built **once per file**, not once per test. That is safe because
+  the tests only read the graph.
 - `assert` fails the test if the condition is false.
 - `pytest.raises(ValueError)` passes only if the code inside raises that error.
+- `test_site.py` checks the page builder: every scenario exists in the graph, the findings are
+  right, and the JSON baked into the page is valid.
 
 ---
 
@@ -242,6 +324,14 @@ modified to use two Secrets and a ConfigMap and to carry `team` labels, split in
 per service (`manifests/cartservice/deployment.yaml`, ...), plus `manifests/shared/`
 with the Secrets, ConfigMap and an Ingress. The data already hides a surprise:
 `frontend` calls a `shoppingassistantservice` that isn't deployed.
+
+On top of that, `generate_platform.py` adds 32 platform services (databases, Kafka, auth,
+orders, logistics, data, an admin portal), their Secrets/ConfigMaps/Ingresses, and a GitHub
+Actions pipeline per first-party service in `sample-app/workflows/`. The script is a list of
+tables (`INFRA`, `APPS`, `BOUTIQUE_PIPELINES`) plus small functions that turn one row into a
+Deployment/Service/ServiceAccount dict or a workflow dict. `yaml.safe_dump` writes the dicts as YAML.
+`checkoutservice → order-service` and `frontend → auth-service` were added by hand to join
+the two halves, so a database change can reach the public shop.
 
 ---
 

@@ -3,6 +3,7 @@
 
 # Your local virtual environment - everyone creates their own
 .venv/
+venv_win/
 CLAUDE.md
 AI_USAGE.md
 # Python's compiled cache files

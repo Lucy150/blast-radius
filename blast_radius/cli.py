@@ -4,11 +4,12 @@ cli.py - the command-line interface.
 Run it with:  python -m blast_radius <command> [options]
 
 Commands:
-    ingest   read the YAML and (re)build data/blast-radius.rl
+    ingest   read the YAML (manifests + CI workflows) and (re)build data/blast-radius.rl
     impact   show what is affected if you change something, e.g. secret/redis-cart-auth
     missing  list Services that are called but do not exist
     stats    count nodes and relationships in the graph
     demo     ingest + a few example impact reports
+    site     write the showcase web page (docs/index.html) from the graph
 """
 
 from __future__ import annotations
@@ -20,21 +21,23 @@ import sys  # to exit with an error code
 from rich.console import Console  # pretty, coloured terminal output
 from rich.tree import Tree  # draws the impact report as a tree
 
-from . import graph, parse, queries
+from . import graph, parse, queries, site
 
 DEFAULT_MANIFESTS = "sample-app/manifests"  # where the example YAML lives
+DEFAULT_WORKFLOWS = "sample-app/workflows"  # example GitHub Actions pipelines (use .github/workflows for a real repo)
 console = Console()  # one shared object that prints to the terminal
 
 
 def cmd_ingest(args: argparse.Namespace) -> None:
     """Parse the YAML folder and write the graph file."""
     resources = parse.load_resources(args.manifests)  # YAML -> list of dicts
-    facts = parse.extract_facts(resources)  # dicts -> nodes + edges
+    workflows = parse.load_workflows(args.workflows)  # pipeline YAML -> {name: dict}; {} if the folder is missing
+    facts = parse.extract_facts(resources, workflows)  # dicts -> nodes + edges
     conn = graph.open_db(args.db)  # open (or create) the .rl file
     graph.load_facts(conn, facts)  # write nodes + edges
     counts = graph.stats(conn)  # count what we stored
     conn.close()  # close() also saves (checkpoints) the file
-    console.print(f"[green]Loaded {len(resources)} Kubernetes objects into {args.db}[/green]")
+    console.print(f"[green]Loaded {len(resources)} Kubernetes objects and {len(workflows)} workflows into {args.db}[/green]")
     console.print(counts)
 
 
@@ -66,6 +69,12 @@ def print_impact(report: dict) -> None:
     teams = tree.add("[green]Teams to notify[/green]")
     for team, deps in report["teams_to_notify"].items():
         teams.add(f"{team}: {', '.join(deps)}")
+
+    ci = tree.add("[cyan]Build pipelines (ship the fix / may fail)[/cyan]")
+    for wf, deps in report["build_pipelines"].items():
+        ci.add(f"{wf}: {', '.join(deps)}")
+    if not report["build_pipelines"]:
+        ci.add("[dim]no pipeline builds these images (third-party image or built elsewhere)[/dim]")
 
     console.print(tree)
 
@@ -110,12 +119,23 @@ def cmd_stats(args: argparse.Namespace) -> None:
 def cmd_demo(args: argparse.Namespace) -> None:
     """Build the graph, then show a few interesting impact reports."""
     cmd_ingest(args)
-    for target in ["secret/redis-cart-auth", "configmap/shop-settings", "deployment/productcatalogservice"]:
+    for target in [
+        "secret/redis-cart-auth",  # small: one database password
+        "secret/postgres-orders-credentials",  # big: a shared database reaches the public shop
+        "workflow/_build-and-push",  # CI: the shared build workflow most pipelines reuse
+        "action/actions/checkout@v3",  # CI: an old action version only legacy pipelines still use
+    ]:
         console.rule(target)  # a horizontal line with a title
         args.target = target
         cmd_impact(args)
     console.rule("missing dependencies")
     cmd_missing(args)
+
+
+def cmd_site(args: argparse.Namespace) -> None:
+    """Write the one-page showcase from the graph (run 'ingest' first)."""
+    data = site.write_site(args.db, args.out, args.repo_url)  # asks the graph every question, saves HTML
+    console.print(f"[green]Wrote {args.out} with {len(data['reports'])} impact reports.[/green] Open it in a browser.")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -127,10 +147,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("ingest", help="build the graph from YAML")
     s.add_argument("--manifests", default=DEFAULT_MANIFESTS, help="folder with Kubernetes YAML")
+    s.add_argument("--workflows", default=DEFAULT_WORKFLOWS, help="folder with GitHub Actions workflows")
     s.set_defaults(func=cmd_ingest)  # which function runs for this command
 
     s = sub.add_parser("impact", help="show the blast radius of a change")
-    s.add_argument("target", help="kind/name, e.g. secret/redis-cart-auth or deployment/cartservice")
+    s.add_argument("target", help="kind/name, e.g. secret/redis-cart-auth, deployment/cartservice, workflow/_build-and-push")
     s.add_argument("-n", "--namespace", default=parse.DEFAULT_NAMESPACE)
     s.set_defaults(func=cmd_impact)
 
@@ -142,8 +163,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("demo", help="ingest + example reports")
     s.add_argument("--manifests", default=DEFAULT_MANIFESTS)
+    s.add_argument("--workflows", default=DEFAULT_WORKFLOWS)
     s.add_argument("-n", "--namespace", default=parse.DEFAULT_NAMESPACE)
     s.set_defaults(func=cmd_demo)
+
+    s = sub.add_parser("site", help="write the showcase web page from the graph")
+    s.add_argument("--out", default="docs/index.html", help="where to write the page (GitHub Pages serves docs/)")
+    s.add_argument("--repo-url", default=site.DEFAULT_REPO_URL, help="GitHub link shown on the page")
+    s.set_defaults(func=cmd_site)
     return p
 
 

@@ -20,11 +20,17 @@ DEFAULT_DB_PATH = Path("data") / "blast-radius.rl"
 # Cypher does not allow a label or relationship type to be a $parameter,
 # so we must put them into the query text. To stay safe we only allow
 # names from these fixed lists (never anything typed by a user).
-ALLOWED_LABELS = {"Deployment", "Service", "Secret", "ConfigMap", "ServiceAccount", "Ingress", "Image", "Team"}
-ALLOWED_RELS = {"OWNS", "RUNS", "RUNS_AS", "USES", "CALLS", "SELECTS", "ROUTES_TO", "DEPENDS_ON"}
+ALLOWED_LABELS = {"Deployment", "Service", "Secret", "ConfigMap", "ServiceAccount", "Ingress", "Image", "Team", "Workflow", "Action"}
+ALLOWED_RELS = {
+    "OWNS", "RUNS", "RUNS_AS", "USES", "CALLS", "SELECTS", "ROUTES_TO", "DEPENDS_ON",
+    "BUILDS",  # (Workflow)-[:BUILDS]->(Image): this pipeline pushes that image
+    "REUSES",  # (Workflow)-[:REUSES]->(Workflow): a job calls a shared (reusable) workflow
+    "USES_ACTION",  # (Workflow)-[:USES_ACTION]->(Action): a step runs e.g. actions/checkout@v4
+}
 
-# Images and Teams are not inside a Kubernetes namespace, so they are identified by name only.
-GLOBAL_LABELS = {"Image", "Team"}
+# Images, Teams, Workflows and Actions are not inside a Kubernetes namespace,
+# so they are identified by name only.
+GLOBAL_LABELS = {"Image", "Team", "Workflow", "Action"}
 
 
 def _check(name: str, allowed: set[str]) -> str:

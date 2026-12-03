@@ -1,0 +1,418 @@
+<!doctype html>
+<!--
+  site_template.html - the showcase page. site.py replaces the DATA placeholder below
+  with the answers from the Relate graph and writes the result to docs/index.html.
+  No libraries and no network calls: everything the page shows is inside this file.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blast Radius: what breaks if I change this?</title>
+<meta name="description" content="Kubernetes manifests and CI pipelines in a Relate graph, answering: if I change X, what breaks?">
+<style>
+  /* Colours as variables, so dark mode only has to swap the values. */
+  :root {
+    --bg: #fbfaf7; --surface: #ffffff; --ink: #1d1d1f; --muted: #66645f; --line: #e4e1da;
+    --accent: #c2410c; --accent-soft: #fff1e8;
+    --direct: #c2410c; --up1: #d97706; --up2: #b7791f; --up3: #8a7a52;
+    --public: #1d4ed8; --public-soft: #e8efff; --edge: #cfcac0;
+    --code-bg: #f3f1ec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --surface: #1d1d1b; --ink: #ecebe6; --muted: #a29f97; --line: #34322e;
+      --accent: #fb923c; --accent-soft: #3a2415;
+      --direct: #fb923c; --up1: #fbbf24; --up2: #d6a94a; --up3: #a89a72;
+      --public: #7ea6ff; --public-soft: #1b2540; --edge: #4a4740;
+      --code-bg: #232220;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+  a { color: var(--public); }
+  code, pre { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 0.88em; }
+
+  /* ---- Hero ---- */
+  header { padding: 64px 0 40px; border-bottom: 1px solid var(--line); }
+  .eyebrow { text-transform: uppercase; letter-spacing: .08em; font-size: 12px; color: var(--muted); margin: 0 0 12px; }
+  h1 { font-size: clamp(34px, 5vw, 54px); line-height: 1.08; margin: 0 0 20px; letter-spacing: -0.02em; }
+  h1 span { color: var(--accent); }
+  .lede { font-size: 19px; max-width: 760px; margin: 0 0 14px; }
+  .lede.muted { color: var(--muted); font-size: 17px; }
+  .stats { display: flex; flex-wrap: wrap; gap: 28px; margin-top: 28px; }
+  .stat b { display: block; font-size: 28px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 13px; }
+  .cta { display: inline-block; margin-top: 26px; padding: 10px 18px; border-radius: 8px; background: var(--ink);
+         color: var(--bg); text-decoration: none; font-weight: 600; }
+
+  section { padding: 44px 0; border-bottom: 1px solid var(--line); }
+  h2 { font-size: 26px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 22px; max-width: 760px; }
+
+  /* ---- Scenario buttons ---- */
+  .scenarios { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+  .scenario { text-align: left; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+              border-radius: 10px; padding: 14px; cursor: pointer; font: inherit; transition: border-color .15s, transform .15s; }
+  .scenario:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .scenario[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+  .scenario b { display: block; font-size: 15px; margin-bottom: 4px; }
+  .scenario small { color: var(--muted); font-size: 13px; line-height: 1.4; display: block; }
+  .picker { margin-top: 16px; color: var(--muted); font-size: 14px; }
+  .picker select { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line);
+                   border-radius: 6px; padding: 6px 8px; margin-left: 6px; max-width: 100%; }
+
+  /* ---- Result ---- */
+  .headline { font-size: 22px; line-height: 1.4; margin: 28px 0 8px; max-width: 900px; }
+  .headline b { color: var(--accent); }
+  .why { color: var(--muted); margin: 0 0 20px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 22px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .card b { font-size: 30px; display: block; font-variant-numeric: tabular-nums; }
+  .card span { color: var(--muted); font-size: 13px; }
+  .ripple-wrap { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; padding: 8px 0; }
+  svg text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .col-title { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; fill: var(--muted); }
+  .node rect { stroke-width: 1.5; }
+  .node text { font-size: 12.5px; fill: var(--ink); }
+  .node.clickable { cursor: pointer; }
+  .node.clickable:hover rect { stroke-width: 3; }
+  /* Only fade (opacity). Animating 'transform' would override the SVG transform="" that positions each box. */
+  .node { animation: fade .45s ease both; }
+  .edge { fill: none; stroke: var(--edge); stroke-width: 1.4; animation: fade .6s ease both; }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .node, .edge { animation: none; } }
+  .hint { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+  .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin-top: 22px; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .panel h3 { font-size: 14px; margin: 0 0 8px; }
+  .panel ul { margin: 0; padding-left: 18px; font-size: 14px; }
+  .panel li { margin: 3px 0; }
+  .panel .none { color: var(--muted); font-size: 14px; margin: 0; }
+
+  /* ---- Cypher ---- */
+  pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px;
+        overflow-x: auto; white-space: pre-wrap; word-break: break-word; margin: 0 0 14px; }
+  .kw { color: var(--accent); font-weight: 600; }
+  .cm { color: var(--muted); }
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .steps h3 { font-size: 15px; margin: 0 0 6px; }
+  .steps p { margin: 0 0 10px; font-size: 14px; color: var(--muted); }
+
+  /* ---- How it works ---- */
+  .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 6px 0 24px; }
+  .flow div { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font-size: 14px; }
+  .flow div.relate { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+  .flow i { color: var(--muted); font-style: normal; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; background: var(--surface); }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+  .tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+  .findings li { margin: 6px 0; }
+  footer { padding: 32px 0 60px; color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <p class="eyebrow">Relate by Neo4j Hackathon · Kubernetes + GitHub Actions</p>
+    <h1>If I change this, <span>what breaks?</span></h1>
+    <p class="lede">Friday, 17:40. Someone rotates a database password. Five services restart, and with them
+      the checkout page, the mobile API and the admin portal: eight teams paged. Nobody knew they were
+      connected. The answer was in the YAML, spread across dozens of files and pipelines.</p>
+    <p class="lede muted"><b>Blast Radius</b> reads Kubernetes manifests and GitHub Actions workflows into a
+      <b>Relate</b> graph, then follows the connections to answer that question before you press merge.</p>
+    <div class="stats" id="stats"></div>
+    <a class="cta" href="#try">Try a change ↓</a>
+  </div>
+</header>
+
+<main>
+  <section id="try">
+    <div class="wrap">
+      <h2>Pick a change</h2>
+      <p class="sub">The sample is a 44-service shop: Google's Online Boutique plus a realistic platform around it
+        (databases, Kafka, auth, orders, logistics, data), with a CI pipeline per service.</p>
+      <div class="scenarios" id="scenarios"></div>
+      <div class="picker"><label>Or pick any resource in the graph: <select id="picker"></select></label></div>
+
+      <p class="headline" id="headline"></p>
+      <p class="why" id="why"></p>
+      <div class="cards" id="cards"></div>
+      <div class="ripple-wrap"><svg id="ripple" role="img" aria-label="Diagram of how the change spreads"></svg></div>
+      <p class="hint">Read left to right: the change, the services it touches, the services that call them, and the public URLs at the end.
+        Click any service to ask "what if this one fails?"</p>
+      <div class="panels">
+        <div class="panel"><h3>Teams to notify</h3><div id="teams"></div></div>
+        <div class="panel"><h3>Pipelines that ship the fix</h3><div id="pipelines"></div></div>
+        <div class="panel"><h3>Customer-facing entry points</h3><div id="public"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>How Relate answered</h2>
+      <p class="sub">These are the exact Cypher queries that produced the result above, run against the Relate
+        graph file <code>data/blast-radius.rl</code>. A chain like "secret → service → caller → caller → public URL"
+        would be a recursive join across many tables in SQL. In a graph it's one pattern.</p>
+      <div class="steps">
+        <div><h3>1. What does the change touch directly?</h3><p id="q1note"></p><pre id="q1"></pre></div>
+        <div><h3>2. Who depends on those, through any number of hops?</h3>
+          <p><code>*1..10</code> follows 1 to 10 <code>DEPENDS_ON</code> arrows. <code>min(length(p))</code> keeps the shortest distance.</p>
+          <pre id="q2"></pre></div>
+      </div>
+      <h3 style="font-size:15px;margin:10px 0 6px">Where does <code>DEPENDS_ON</code> come from?</h3>
+      <p class="sub" style="margin-bottom:10px">It's derived once, when the YAML is loaded: if A calls a Service that selects B, then A depends on B.</p>
+      <pre><span class="kw">MATCH</span> (a:Deployment)-[:CALLS]-&gt;(:Service)-[:SELECTS]-&gt;(b:Deployment)
+<span class="kw">WHERE</span> a &lt;&gt; b
+<span class="kw">MERGE</span> (a)-[:DEPENDS_ON]-&gt;(b)</pre>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Risks the graph found on its own</h2>
+      <p class="sub">No question needed. These come from patterns in the graph.</p>
+      <ul class="findings" id="findings"></ul>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>How it works</h2>
+      <div class="flow">
+        <div>Kubernetes YAML<br>GitHub Actions YAML</div><i>→ parse.py →</i>
+        <div>nodes + edges</div><i>→ graph.py (Cypher MERGE) →</i>
+        <div class="relate">Relate graph<br><code>data/blast-radius.rl</code></div><i>→ queries.py (Cypher) →</i>
+        <div>CLI · JSON · this page</div>
+      </div>
+      <p class="sub">Relate runs <b>embedded, in single-file mode</b>: no server, one file you can download and query.
+        The CLI opens it read-only, so asking questions can never change it.</p>
+      <div class="tablewrap"><table>
+        <thead><tr><th>From</th><th>Relationship</th><th>To</th><th>Read from</th></tr></thead>
+        <tbody>
+          <tr><td>Deployment</td><td><code>USES</code></td><td>Secret / ConfigMap</td><td><code>env.valueFrom</code>, <code>envFrom</code>, volumes</td></tr>
+          <tr><td>Deployment</td><td><code>CALLS</code></td><td>Service</td><td>env vars like <code>ORDER_SERVICE_ADDR=order-service:8080</code></td></tr>
+          <tr><td>Service</td><td><code>SELECTS</code></td><td>Deployment</td><td>selector matches pod labels</td></tr>
+          <tr><td>Ingress</td><td><code>ROUTES_TO</code></td><td>Service</td><td>Ingress rules (public URLs)</td></tr>
+          <tr><td>Team</td><td><code>OWNS</code></td><td>Deployment</td><td><code>team</code> label</td></tr>
+          <tr><td>Deployment</td><td><code>RUNS</code> / <code>RUNS_AS</code></td><td>Image / ServiceAccount</td><td>pod spec</td></tr>
+          <tr><td>Workflow</td><td><code>BUILDS</code></td><td>Image</td><td><code>docker/build-push-action</code>, <code>docker build -t</code>, reusable-workflow inputs</td></tr>
+          <tr><td>Workflow</td><td><code>REUSES</code> / <code>USES_ACTION</code></td><td>Workflow / Action</td><td><code>jobs.*.uses</code>, <code>steps[].uses</code></td></tr>
+          <tr><td>Deployment</td><td><code>DEPENDS_ON</code></td><td>Deployment</td><td>derived: <code>CALLS</code> + <code>SELECTS</code></td></tr>
+        </tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Run it yourself</h2>
+      <p class="sub">Python 3.10+. Point it at your own manifests with <code>ingest --manifests &lt;folder&gt; --workflows .github/workflows</code>.</p>
+      <pre id="run"></pre>
+    </div>
+  </section>
+</main>
+
+<footer><div class="wrap" id="footer"></div></footer>
+
+<script>
+// The answers from the Relate graph. site.py replaces the placeholder with real data.
+const DATA = /*__BLAST_DATA__*/null;
+
+// ---------- small helpers ----------
+const $ = (id) => document.getElementById(id);              // shortcut for getElementById
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const KIND_NAMES = {secret: "Secret", configmap: "ConfigMap", deployment: "Deployment", workflow: "Workflow", action: "Action"};
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+// Create an SVG element with attributes, e.g. svg("rect", {x: 1, y: 2}).
+function svg(tag, attrs, text) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+// Colour Cypher keywords, so the queries are easier to read.
+function highlightCypher(q) {
+  const pretty = q.replace(/ (MATCH|WHERE|RETURN|ORDER BY|AND NOT|AND) /g, "\n$1 ");  // one clause per line
+  return esc(pretty).replace(/\b(MATCH|WHERE|RETURN|DISTINCT|ORDER BY|AND|NOT|IN|AS)\b/g, '<span class="kw">$1</span>');
+}
+
+// ---------- static parts ----------
+function renderStatic() {
+  const s = DATA.stats, n = s.nodes, r = s.relationships;
+  const rels = Object.values(r).reduce((a, b) => a + b, 0);
+  $("stats").innerHTML = [
+    [n.Deployment, "services"], [n.Workflow, "CI workflows"], [n.Team, "teams"],
+    [Object.values(n).reduce((a, b) => a + b, 0), "graph nodes"], [rels, "relationships"],
+  ].map(([v, l]) => `<div class="stat"><b>${v ?? 0}</b><span>${l}</span></div>`).join("");
+
+  // Scenario buttons.
+  $("scenarios").innerHTML = DATA.scenarios.map((s) =>
+    `<button class="scenario" data-target="${esc(s.target)}" aria-pressed="false"><b>${esc(s.title)}</b><small>${esc(s.why)}</small></button>`
+  ).join("");
+  $("scenarios").addEventListener("click", (e) => {
+    const b = e.target.closest(".scenario");
+    if (b) select(b.dataset.target);
+  });
+
+  // Dropdown with every resource, grouped by kind.
+  const groups = {};
+  for (const key of Object.keys(DATA.reports).sort()) {
+    const kind = key.split("/")[0];
+    (groups[kind] = groups[kind] || []).push(key);
+  }
+  $("picker").innerHTML = `<option value="">choose…</option>` + Object.entries(groups).map(([kind, keys]) =>
+    `<optgroup label="${esc(KIND_NAMES[kind] || kind)}">` +
+    keys.map((k) => `<option value="${esc(k)}">${esc(k.slice(kind.length + 1))}</option>`).join("") + `</optgroup>`
+  ).join("");
+  $("picker").addEventListener("change", (e) => e.target.value && select(e.target.value));
+
+  // Findings computed by site.py from the graph: missing Services, unbuilt images, outdated actions.
+  const items = DATA.missing.map((m) =>
+    `<li><b>${esc(m.service)}</b> is called by <b>${esc(m.caller)}</b> (<code>${esc(m.env_var)}</code>) but is not deployed. A guaranteed error at runtime.</li>`);
+  for (const u of DATA.unbuilt)
+    items.push(`<li><b>${esc(u.deployment)}</b> runs <code>${esc(u.image)}</code> from our own registry, but no pipeline in the repo builds it. Who ships a fix? <a href="#deployment/${esc(u.deployment)}">See its blast radius</a>.</li>`);
+  for (const a of DATA.outdated_actions)
+    items.push(`<li><a href="#action/${esc(a.action)}"><code>${esc(a.action)}</code></a> is still used by ${esc(a.workflows.join(", "))}, while other pipelines already use <code>${esc(a.latest)}</code>.</li>`);
+  $("findings").innerHTML = items.join("");
+
+  $("run").textContent = [
+    `git clone ${DATA.repo_url}`,
+    "cd blast-radius",
+    "pip install -r requirements.txt",
+    "python -m blast_radius demo                                    # build the graph + example reports",
+    "python -m blast_radius impact secret/postgres-orders-credentials",
+    "python -m blast_radius --json impact workflow/_build-and-push  # JSON for scripts and AI agents",
+  ].join("\n");
+  $("footer").innerHTML = `Source, tests and docs: <a href="${esc(DATA.repo_url)}">${esc(DATA.repo_url.replace("https://", ""))}</a>.
+    Generated by <code>python -m blast_radius site</code> from the Relate graph. Sample data based on Google's Online Boutique (Apache 2.0).`;
+}
+
+// ---------- one report ----------
+function select(key) {
+  const r = DATA.reports[key];
+  if (!r) return;
+  if (location.hash.slice(1) !== key) history.replaceState(null, "", "#" + key);  // shareable link
+  for (const b of document.querySelectorAll(".scenario")) b.setAttribute("aria-pressed", String(b.dataset.target === key));
+  $("picker").value = key;
+  const scenario = DATA.scenarios.find((s) => s.target === key);
+
+  const t = r.target, up = r.upstream_callers;
+  const services = r.directly_affected.length + Object.keys(up).length;
+  const hosts = [...new Set(r.public_entry_points.map((p) => p.host))];
+  const teams = Object.keys(r.teams_to_notify);
+  const pipes = Object.keys(r.build_pipelines);
+
+  if (!r.found) {
+    $("headline").innerHTML = `Nothing runs on ${esc(t.kind)} <b>${esc(t.name)}</b>. Changing it is safe.`;
+  } else {
+    $("headline").innerHTML = `Changing ${esc(t.kind)} <b>${esc(t.name)}</b> reaches <b>${plural(services, "service")}</b>, ` +
+      `<b>${plural(hosts.length, "public URL")}</b> and <b>${plural(teams.length, "team")}</b>.`;
+  }
+  $("why").textContent = scenario ? scenario.why : "";
+  $("cards").innerHTML = [
+    [r.directly_affected.length, "directly affected"], [Object.keys(up).length, "callers that feel it"],
+    [hosts.length, "public URLs"], [teams.length, "teams to notify"], [pipes.length, "pipelines involved"],
+  ].map(([v, l]) => `<div class="card"><b>${v}</b><span>${l}</span></div>`).join("");
+
+  const list = (items) => items.length ? `<ul>${items.join("")}</ul>` : "";
+  $("teams").innerHTML = list(Object.entries(r.teams_to_notify).map(([team, ds]) => `<li><b>${esc(team)}</b>: ${esc(ds.join(", "))}</li>`)) || `<p class="none">nobody</p>`;
+  $("pipelines").innerHTML = list(Object.entries(r.build_pipelines).map(([wf, ds]) => `<li><code>${esc(wf)}.yml</code> builds ${esc(ds.join(", "))}</li>`))
+    || `<p class="none">No pipeline builds these images: third-party image, or built outside this repo.</p>`;
+  $("public").innerHTML = list(r.public_entry_points.map((p) => `<li><b>${esc(p.host)}</b> → ${esc(p.service)} → ${esc(p.deployment)}</li>`))
+    || `<p class="none">Not customer-facing.</p>`;
+
+  $("q1note").innerHTML = `With <code>$name = "${esc(t.name)}"</code>, <code>$ns = "${esc(t.namespace)}"</code>, this returned ${plural(r.directly_affected.length, "Deployment")}.`;
+  $("q1").innerHTML = highlightCypher(r.direct_query);
+  $("q2").innerHTML = highlightCypher(DATA.upstream_query);
+  drawRipple(r);
+}
+
+// ---------- the ripple diagram ----------
+// Columns: [the change] [directly affected] [1 hop] [2 hops] ... [public URLs].
+function drawRipple(r) {
+  const el = $("ripple");
+  el.replaceChildren();
+  const up = r.upstream_callers;
+  const maxHop = Math.max(0, ...Object.values(up));
+  const level = {};                                       // service name -> column number
+  for (const d of r.directly_affected) level[d] = 1;
+  for (const [d, h] of Object.entries(up)) level[d] = 1 + h;
+
+  const cols = [[{id: "t", label: `${r.target.kind}: ${r.target.name}`, kind: "target"}]];
+  cols.push(r.directly_affected.map((d) => ({id: d, label: d, kind: "direct"})));
+  for (let h = 1; h <= maxHop; h++)
+    cols.push(Object.keys(up).filter((d) => up[d] === h).sort().map((d) => ({id: d, label: d, kind: "up" + Math.min(h, 3)})));
+  const hosts = [...new Set(r.public_entry_points.map((p) => p.host))].sort();
+  if (hosts.length) cols.push(hosts.map((h) => ({id: "host:" + h, label: h, kind: "public"})));
+
+  const titles = ["The change", "Directly affected"];
+  for (let h = 1; h <= maxHop; h++) titles.push(`${plural(h, "hop")} away`);
+  if (hosts.length) titles.push("Public URLs");
+
+  // Geometry: fixed column width and row height; the box scrolls sideways if needed.
+  const boxW = 156, boxH = 26, rowH = 32, top = 40, pad = 16;
+  // Spread the columns over the available width (between 170 and 210 px apart); scroll only if that is not enough.
+  const avail = el.parentElement.clientWidth - pad * 2 - boxW;
+  const colW = cols.length > 1 ? Math.max(170, Math.min(210, avail / (cols.length - 1))) : 0;
+  const tallest = Math.max(...cols.map((c) => c.length));
+  const height = top + tallest * rowH + pad;
+  const width = pad * 2 + (cols.length - 1) * colW + boxW;
+  el.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  el.setAttribute("width", width);
+  el.setAttribute("height", height);
+
+  const pos = {};                                          // node id -> {x, y} of the box's top-left corner
+  cols.forEach((col, ci) => {
+    const offset = top + ((tallest - col.length) * rowH) / 2;  // centre short columns vertically
+    col.forEach((n, ri) => { pos[n.id] = {x: pad + ci * colW, y: offset + ri * rowH, col: ci}; });
+    el.append(svg("text", {x: pad + ci * colW, y: 22, class: "col-title"}, titles[ci] || ""));
+  });
+
+  // Edges first, so boxes are drawn on top of them.
+  const edges = [];
+  for (const d of r.directly_affected) edges.push(["t", d]);
+  for (const [a, b] of DATA.depends_on)                    // a DEPENDS_ON b: impact flows from b to a
+    if (level[a] && level[b] && level[a] === level[b] + 1) edges.push([b, a]);
+  for (const p of r.public_entry_points) if (pos[p.deployment]) edges.push([p.deployment, "host:" + p.host]);
+  for (const [from, to] of edges) {
+    const a = pos[from], b = pos[to];
+    if (!a || !b) continue;
+    const x1 = a.x + boxW, y1 = a.y + boxH / 2, x2 = b.x, y2 = b.y + boxH / 2, mx = (x1 + x2) / 2;
+    el.append(svg("path", {d: `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`, class: "edge", style: `animation-delay:${a.col * 140}ms`}));
+  }
+
+  // CSS variables only work inside style="", not in SVG attributes like fill="".
+  const colour = (k) => `var(${{target: "--accent", direct: "--direct", up1: "--up1", up2: "--up2", up3: "--up3", public: "--public"}[k]})`;
+  cols.forEach((col, ci) => col.forEach((n) => {
+    const p = pos[n.id];
+    const clickable = n.kind === "direct" || n.kind.startsWith("up");
+    const g = svg("g", {class: "node" + (clickable ? " clickable" : ""), transform: `translate(${p.x},${p.y})`, style: `animation-delay:${ci * 140}ms`});
+    const c = colour(n.kind);
+    g.append(svg("rect", {width: boxW, height: boxH, rx: 6, style: `fill:${n.kind === "target" ? c : "var(--surface)"};stroke:${c}`}));
+    const label = n.label.length > 22 ? n.label.slice(0, 21) + "…" : n.label;  // full name is in the hover tooltip
+    const txt = svg("text", {x: 9, y: 17}, label);
+    if (n.kind === "target") txt.setAttribute("style", "fill:var(--bg);font-weight:600");
+    g.append(txt);
+    const team = DATA.owners[n.id];
+    g.append(svg("title", {}, n.label + (team ? ` (owned by ${team})` : "") + (clickable ? "\nClick: what if this service fails?" : "")));
+    if (clickable) g.addEventListener("click", () => select("deployment/" + n.id));
+    el.append(g);
+  }));
+}
+
+// ---------- start ----------
+renderStatic();
+window.addEventListener("hashchange", () => select(decodeURIComponent(location.hash.slice(1))));
+select(decodeURIComponent(location.hash.slice(1)) in DATA.reports ? decodeURIComponent(location.hash.slice(1)) : DATA.scenarios[0].target);
+</script>
+</body>
+</html>

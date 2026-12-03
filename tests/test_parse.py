@@ -69,3 +69,40 @@ def test_parse_host_port():
     assert parse._parse_host_port("cartservice:7070") == "cartservice"
     assert parse._parse_host_port("http://frontend:80") == "frontend"
     assert parse._parse_host_port("no-port-here") is None
+
+
+# ---- CI workflows (GitHub Actions) ----
+WORKFLOWS = "sample-app/workflows"
+
+
+def _facts_with_workflows():
+    """Helper: parse manifests AND pipelines, like 'ingest' does."""
+    return parse.extract_facts(parse.load_resources(MANIFESTS), parse.load_workflows(WORKFLOWS))
+
+
+def test_image_repo_strips_tag_not_port():
+    assert parse.image_repo("ghcr.io/example-shop/order-service:1.0.0") == "ghcr.io/example-shop/order-service"
+    assert parse.image_repo("localhost:5000/cart") == "localhost:5000/cart"  # ':5000' is a port, keep it
+    assert parse.image_repo("redis@sha256:abc") == "redis"  # digest removed
+
+
+def test_reusable_pipeline_builds_the_deployed_image():
+    # cartservice.yml passes 'image:' to the shared workflow; the Deployment runs tag v0.10.7.
+    builds = _edges(_facts_with_workflows(), "BUILDS")
+    assert ("cartservice", "us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/cartservice:v0.10.7") in builds
+
+
+def test_legacy_pipeline_found_via_docker_build_command():
+    # adservice.yml has no build action, only 'docker build -t ...' in a run step.
+    builds = _edges(_facts_with_workflows(), "BUILDS")
+    assert any(src == "adservice" for src, _ in builds)
+
+
+def test_reuses_and_uses_action_edges():
+    facts = _facts_with_workflows()
+    assert ("order-service", "_build-and-push") in _edges(facts, "REUSES")
+    assert ("pdf-renderer", "actions/checkout@v3") in _edges(facts, "USES_ACTION")
+
+
+def test_missing_workflow_folder_is_fine():
+    assert parse.load_workflows("no/such/folder") == {}
