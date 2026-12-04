@@ -3,7 +3,9 @@
 **"If I change this, what breaks?"** Blast Radius reads Kubernetes manifests, builds a graph
 of how everything connects, and answers impact questions by following the connections.
 
-Built for the [Relate by Neo4j Hackathon](https://relate.devpost.com/). *(Draft README - to be finished before submission.)*
+Built for the [Relate by Neo4j Hackathon](https://relate.devpost.com/).
+
+### 🎬 [Watch the demo video (1:25)](https://www.youtube.com/watch?v=BBQy5e-Ul4A)
 
 ### ▶ [Try it in your browser, no install](https://lucy150.github.io/blast-radius/)
 Pick a change (rotate a database password, edit the shared CI workflow, retire an old
@@ -58,7 +60,9 @@ GitHub Actions  ---^                                                     |
 | Workflow | `USES_ACTION` | Action | a step with `uses: owner/action@version` |
 
 ## Relate mode: single file, embedded + MCP server
-The graph is stored in **one file, `data/blast-radius.rl`**, because:
+The graph is stored in **one file, `data/blast-radius.rl`**. Blast Radius turns the YAML in a Git repo
+into a graph, so the graph behaves like a build artifact: it is committed next to the manifests it
+describes, needs no database server on a laptop or in CI, and is rebuilt in seconds. Also:
 - judges (and teammates) can download one file and inspect it,
 - the impact commands open it **read-only**, so querying can never change it,
 - `ingest` rebuilds it from the YAML, so it always matches the manifests.
@@ -153,7 +157,12 @@ it. Disable the `relate` server (Claude Code: `/mcp`), run `ingest`, then enable
 - [Relate](https://relatedb.ai) (Apache 2.0) - embedded Cypher graph database, Python package `relate-db`
 - Sample data: Google's [Online Boutique](https://github.com/GoogleCloudPlatform/microservices-demo) (Apache 2.0), modified
 - PyYAML, rich, pytest
-- AI assistance: Claude and Claude Code (Anthropic)
+- AI assistance: Claude and Claude Code (Anthropic). Claude Code wrote most of the code, tests and docs
+  with me reviewing and directing each change; it also took the screenshots in `docs/media/`.
+- Demo video: rendered from real command output and a real Claude + Relate MCP run, with
+  [Pillow](https://python-pillow.org) and [FFmpeg](https://ffmpeg.org). The voiceover is AI-generated
+  (Microsoft Edge neural voice via the open-source [edge-tts](https://github.com/rany2/edge-tts));
+  the narration script was written by Claude Code.
 
 ## License
 MIT - see `LICENSE`.

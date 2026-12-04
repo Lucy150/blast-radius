@@ -55,6 +55,7 @@ a join for every hop.
 | `data/blast-radius.rl` | Created by `ingest`. Commit it for the judges. |
 | `docs/index.html` | The showcase web page, created by `python -m blast_radius site`. GitHub Pages serves it. Don't edit it by hand: edit `blast_radius/site_template.html` and re-run `site`. |
 | `docs/screenshot.png` | Picture of the page, shown at the top of the README. |
+| `docs/media/` | 3:2 screenshots for the Devpost image gallery (page scenarios, Cypher, risks, CLI). Taken with headless Edge from `docs/index.html`; retake them if the data changes. Also `blast-radius-demo.mp4`: the demo video (a captioned replay of real `impact` runs and a Claude + Relate MCP question, with an AI voiceover). Re-make it if the data changes. |
 | `.mcp.json` | Tells MCP clients (Claude Code, Cursor, ...) to start `relate serve --mcp stdio --database data/blast-radius.rl --read-only`. MCP = Model Context Protocol, a standard way for AI tools to call outside tools. The server offers `get_schema` and `read_cypher`. `--read-only` means there is no write tool at all. |
 | `AGENTS.md` | Instructions for AI agents: how to connect, the graph model, which way the arrows point, and a cookbook of Cypher queries. `tests/test_agents_doc.py` runs every query in it, so the examples can't silently go stale. |
 
