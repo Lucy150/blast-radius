@@ -20,17 +20,23 @@ DEFAULT_DB_PATH = Path("data") / "blast-radius.rl"
 # Cypher does not allow a label or relationship type to be a $parameter,
 # so we must put them into the query text. To stay safe we only allow
 # names from these fixed lists (never anything typed by a user).
-ALLOWED_LABELS = {"Deployment", "Service", "Secret", "ConfigMap", "ServiceAccount", "Ingress", "Image", "Team", "Workflow", "Action"}
+ALLOWED_LABELS = {
+    "Workload", "Service", "Secret", "ConfigMap", "ServiceAccount", "Ingress", "Image", "Team", "Workflow", "Action",
+    "SecretProviderClass",  # Secrets Store CSI driver: fetches secrets from an external vault
+    "VaultSecret",  # one secret inside that vault, e.g. an Azure Key Vault secret
+}
 ALLOWED_RELS = {
     "OWNS", "RUNS", "RUNS_AS", "USES", "CALLS", "SELECTS", "ROUTES_TO", "DEPENDS_ON",
+    "FETCHES",  # (SecretProviderClass)-[:FETCHES]->(VaultSecret): the class reads this vault secret
+    "SYNCS",  # (SecretProviderClass)-[:SYNCS]->(Secret): the driver copies values into this K8s Secret
     "BUILDS",  # (Workflow)-[:BUILDS]->(Image): this pipeline pushes that image
     "REUSES",  # (Workflow)-[:REUSES]->(Workflow): a job calls a shared (reusable) workflow
     "USES_ACTION",  # (Workflow)-[:USES_ACTION]->(Action): a step runs e.g. actions/checkout@v4
 }
 
-# Images, Teams, Workflows and Actions are not inside a Kubernetes namespace,
+# Images, Teams, Workflows, Actions and vault secrets are not inside a Kubernetes namespace,
 # so they are identified by name only.
-GLOBAL_LABELS = {"Image", "Team", "Workflow", "Action"}
+GLOBAL_LABELS = {"Image", "Team", "Workflow", "Action", "VaultSecret"}
 
 
 def _check(name: str, allowed: set[str]) -> str:
@@ -104,12 +110,12 @@ def load_facts(conn: relate.Connection, facts: Facts) -> None:
             {"rows": rows},
         )
 
-    # ---- Derived edges: Deployment DEPENDS_ON Deployment ----
-    # "A calls Service S, and S selects Deployment B" means A depends on B.
+    # ---- Derived edges: Workload DEPENDS_ON Workload ----
+    # "A calls Service S, and S selects workload B" means A depends on B.
     # Storing this shortcut lets us follow long chains with one simple pattern:
     #   (x)-[:DEPENDS_ON*1..10]->(y)
     conn.execute(
-        "MATCH (a:Deployment)-[:CALLS]->(:Service)-[:SELECTS]->(b:Deployment) "
+        "MATCH (a:Workload)-[:CALLS]->(:Service)-[:SELECTS]->(b:Workload) "
         "WHERE a <> b "
         "MERGE (a)-[:DEPENDS_ON]->(b)"
     )

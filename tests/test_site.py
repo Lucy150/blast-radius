@@ -26,7 +26,7 @@ def test_every_scenario_has_a_report(data):
 
 
 def test_findings_come_from_the_graph(data):
-    assert [u["deployment"] for u in data["unbuilt"]] == ["search-indexer"]  # postgres etc. are not "ours"
+    assert [u["workload"] for u in data["unbuilt"]] == ["search-indexer"]  # postgres etc. are not "ours"
     assert any(a["action"] == "actions/checkout@v3" and a["latest"] == "actions/checkout@v4" for a in data["outdated_actions"])
 
 
@@ -35,4 +35,4 @@ def test_page_contains_the_data(data):
     assert site.PLACEHOLDER not in html  # the placeholder was replaced
     # The JSON inside the page must be valid, or the page shows nothing.
     payload = html.split("const DATA = ", 1)[1].split(";\n", 1)[0]
-    assert json.loads(payload.replace("<\\/", "</"))["stats"]["nodes"]["Deployment"] == 44
+    assert json.loads(payload.replace("<\\/", "</"))["stats"]["nodes"]["Workload"] == 46

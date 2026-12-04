@@ -73,3 +73,35 @@ def test_old_action_version_finds_legacy_pipelines(conn):
 def test_third_party_image_has_no_pipeline(conn):
     report = queries.impact(conn, "deployment/postgres-orders")
     assert report["build_pipelines"] == {}  # postgres:16.4 is pulled, not built here
+
+
+def test_password_rotation_breaks_the_nightly_backup(conn):
+    report = queries.impact(conn, "secret/postgres-orders-credentials")
+    assert "db-backup" in report["directly_affected"]
+    assert report["kinds"]["db-backup"] == "CronJob"
+    assert report["kinds"]["postgres-orders"] == "StatefulSet"
+
+
+def test_kind_aliases_find_the_same_workload(conn):
+    a = queries.impact(conn, "statefulset/kafka")
+    b = queries.impact(conn, "deployment/kafka")  # old habit: still works
+    assert a["found"] and a["directly_affected"] == b["directly_affected"] == ["kafka"]
+    assert a["target"]["kind"] == "StatefulSet"  # the report shows the real kind
+
+
+def test_vault_rotation_finds_the_pod_the_secret_view_misses(conn):
+    # The incident this feature exists for: rotate a Key Vault secret, restart every pod that reads it.
+    vault = queries.impact(conn, "vaultsecret/shop-prod-kv/kafka-client-password")
+    secret = queries.impact(conn, "secret/kafka-credentials")
+    # search-indexer reads the password as a file from the CSI mount, not from the synced Secret.
+    assert "search-indexer" in vault["directly_affected"]
+    assert "search-indexer" not in secret["directly_affected"]
+    # Everyone who reads the synced Secret is still found from the vault side.
+    assert set(secret["directly_affected"]) < set(vault["directly_affected"])
+
+
+def test_secret_provider_class_aliases(conn):
+    a = queries.impact(conn, "spc/kafka-credentials-kv")
+    b = queries.impact(conn, "secretproviderclass/kafka-credentials-kv")
+    assert a["found"] and a["directly_affected"] == b["directly_affected"]
+    assert "kafka" in a["directly_affected"]  # the broker itself mounts the class

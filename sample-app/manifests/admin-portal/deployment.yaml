@@ -34,8 +34,8 @@ spec:
           value: refund-service:8080
         - name: INVOICE_SERVICE_ADDR
           value: invoice-service:8080
-        - name: OTEL_COLLECTOR_ADDR
-          value: otel-collector:4317
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://otel-collector:4317
         envFrom:
         - configMapRef:
             name: platform-config

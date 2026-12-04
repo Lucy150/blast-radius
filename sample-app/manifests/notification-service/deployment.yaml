@@ -32,8 +32,8 @@ spec:
           value: sms-gateway:8080
         - name: KAFKA_ADDR
           value: kafka:9092
-        - name: OTEL_COLLECTOR_ADDR
-          value: otel-collector:4317
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://otel-collector:4317
         - name: KAFKA_PASSWORD
           valueFrom:
             secretKeyRef:
@@ -49,3 +49,14 @@ spec:
           limits:
             cpu: 500m
             memory: 512Mi
+        volumeMounts:
+        - name: kafka-credentials-kv
+          mountPath: /mnt/secrets-store/kafka-credentials-kv
+          readOnly: true
+      volumes:
+      - name: kafka-credentials-kv
+        csi:
+          driver: secrets-store.csi.k8s.io
+          readOnly: true
+          volumeAttributes:
+            secretProviderClass: kafka-credentials-kv

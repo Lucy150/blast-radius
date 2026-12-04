@@ -18,6 +18,7 @@ import argparse  # Python's built-in library for command-line options
 import json  # to print machine-readable output with --json
 import sys  # to exit with an error code
 
+import relate  # only for relate.OperationalError (e.g. "storage locked")
 from rich.console import Console  # pretty, coloured terminal output
 from rich.tree import Tree  # draws the impact report as a tree
 
@@ -33,12 +34,27 @@ def cmd_ingest(args: argparse.Namespace) -> None:
     resources = parse.load_resources(args.manifests)  # YAML -> list of dicts
     workflows = parse.load_workflows(args.workflows)  # pipeline YAML -> {name: dict}; {} if the folder is missing
     facts = parse.extract_facts(resources, workflows)  # dicts -> nodes + edges
-    conn = graph.open_db(args.db)  # open (or create) the .rl file
+    try:
+        conn = graph.open_db(args.db)  # open (or create) the .rl file
+    except relate.OperationalError as e:
+        if "locked" not in str(e):
+            raise  # some other problem: show the full error
+        # Another process has the file open, usually the MCP server from .mcp.json (an AI agent session).
+        console.print(f"[red]{args.db} is in use by another program[/red], most likely the Relate MCP server "
+                      "started by your AI agent. Stop it (in Claude Code: /mcp, then disable 'relate'), "
+                      "run ingest again, then re-enable it.")
+        sys.exit(1)
     graph.load_facts(conn, facts)  # write nodes + edges
     counts = graph.stats(conn)  # count what we stored
     conn.close()  # close() also saves (checkpoints) the file
     console.print(f"[green]Loaded {len(resources)} Kubernetes objects and {len(workflows)} workflows into {args.db}[/green]")
     console.print(counts)
+
+
+def _with_kind(name: str, report: dict) -> str:
+    """'kafka' -> 'kafka [dim](StatefulSet)[/dim]'. Deployments are the common case, so they get no tag."""
+    kind = report["kinds"].get(name, "Deployment")
+    return name if kind == "Deployment" else f"{name} [dim]({kind})[/dim]"
 
 
 def print_impact(report: dict) -> None:
@@ -52,17 +68,17 @@ def print_impact(report: dict) -> None:
 
     direct = tree.add("[red]Directly affected[/red]")
     for d in report["directly_affected"]:
-        direct.add(d)
+        direct.add(_with_kind(d, report))
 
     up = tree.add("[magenta]Upstream callers (also feel the impact)[/magenta]")
     for name, hops in report["upstream_callers"].items():
-        up.add(f"{name}  [dim]({hops} hop{'s' if hops > 1 else ''} away)[/dim]")
+        up.add(f"{_with_kind(name, report)}  [dim]({hops} hop{'s' if hops > 1 else ''} away)[/dim]")
     if not report["upstream_callers"]:
         up.add("[dim]none[/dim]")
 
     pub = tree.add("[blue]Public entry points[/blue]")
     for p in report["public_entry_points"]:
-        pub.add(f"Ingress {p['ingress']} ({p['host']}) -> Service {p['service']} -> {p['deployment']}")
+        pub.add(f"Ingress {p['ingress']} ({p['host']}) -> Service {p['service']} -> {p['workload']}")
     if not report["public_entry_points"]:
         pub.add("[dim]not customer-facing[/dim]")
 
@@ -151,7 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_ingest)  # which function runs for this command
 
     s = sub.add_parser("impact", help="show the blast radius of a change")
-    s.add_argument("target", help="kind/name, e.g. secret/redis-cart-auth, deployment/cartservice, workflow/_build-and-push")
+    s.add_argument("target", help="kind/name, e.g. secret/redis-cart-auth, deployment/cartservice, statefulset/kafka, workflow/_build-and-push")
     s.add_argument("-n", "--namespace", default=parse.DEFAULT_NAMESPACE)
     s.set_defaults(func=cmd_impact)
 

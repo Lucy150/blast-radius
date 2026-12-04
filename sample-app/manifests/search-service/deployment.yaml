@@ -24,12 +24,12 @@ spec:
         ports:
         - containerPort: 8080
         env:
-        - name: ELASTICSEARCH_ADDR
-          value: elasticsearch:9200
+        - name: ELASTICSEARCH_URL
+          value: http://elasticsearch:9200
         - name: PRODUCTCATALOGSERVICE_ADDR
           value: productcatalogservice:3550
-        - name: OTEL_COLLECTOR_ADDR
-          value: otel-collector:4317
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://otel-collector:4317
         envFrom:
         - configMapRef:
             name: platform-config

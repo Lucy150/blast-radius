@@ -28,7 +28,7 @@ def test_loads_all_objects():
     kinds = {r["kind"] for r in resources}
     print(f"Kinds: {kinds}")
     # The sample has these kinds; if one disappears, something broke.
-    assert {"Deployment", "Service", "Secret", "ConfigMap", "Ingress"} <= kinds
+    assert {"Deployment", "StatefulSet", "DaemonSet", "CronJob", "Service", "Secret", "ConfigMap", "Ingress"} <= kinds
 
 
 def test_cartservice_uses_redis_secret():
@@ -106,3 +106,74 @@ def test_reuses_and_uses_action_edges():
 
 def test_missing_workflow_folder_is_fine():
     assert parse.load_workflows("no/such/folder") == {}
+
+
+# ---- Workload kinds and address styles ----
+
+
+def test_every_workload_kind_becomes_a_workload_node():
+    kinds = {n.name: n.props["kind"] for n in _facts().nodes if n.label == "Workload"}
+    assert kinds["cartservice"] == "Deployment"
+    assert kinds["postgres-orders"] == "StatefulSet"
+    assert kinds["otel-collector"] == "DaemonSet"
+    assert kinds["db-backup"] == "CronJob"
+
+
+def test_cronjob_pod_template_is_read():
+    # A CronJob's containers sit under spec.jobTemplate.spec.template: the backup job must still be seen.
+    facts = _facts()
+    assert ("db-backup", "postgres-orders-credentials") in _edges(facts, "USES")
+    assert ("db-backup", "postgres-orders") in _edges(facts, "CALLS")
+
+
+def test_service_selects_a_statefulset():
+    assert ("kafka", "kafka") in _edges(_facts(), "SELECTS")
+
+
+def test_url_host_and_endpoint_vars_are_calls():
+    calls = _edges(_facts(), "CALLS")
+    assert ("order-service", "postgres-orders") in calls  # POSTGRES_ORDERS_URL=postgres://app@postgres-orders:5432/app
+    assert ("auth-service", "redis-session") in calls  # REDIS_SESSION_HOST=redis-session
+    assert ("order-service", "otel-collector") in calls  # OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+
+
+def test_parse_host_port_real_world_values():
+    p = parse._parse_host_port
+    assert p("postgres://app:secret@postgres-orders:5432/app?sslmode=require") == "postgres-orders"
+    assert p("http://order-service/api/v1") == "order-service"  # scheme, no port
+    assert p("cart.default.svc.cluster.local:7070") == "cart"
+    assert p("redis-session") is None  # bare name without a port: not an address...
+    assert p("redis-session", bare_ok=True) == "redis-session"  # ...unless the var is a *_HOST
+    assert p("https://api.stripe.com/v1") is None  # outside the cluster
+    assert p("10.0.0.5:5432") is None  # an IP address, not a Service
+    assert p("localhost:6379") is None  # the same pod
+    assert p("$(DB_HOST):5432") is None  # a reference to another env var
+
+
+# ---- Secrets Store CSI driver (SecretProviderClass, e.g. Azure Key Vault) ----
+
+
+def test_secret_provider_class_fetches_and_syncs():
+    facts = _facts()
+    # The class reads one Key Vault secret and copies it into the Kubernetes Secret kafka-credentials.
+    assert ("kafka-credentials-kv", "shop-prod-kv/kafka-client-password") in _edges(facts, "FETCHES")
+    assert ("kafka-credentials-kv", "kafka-credentials") in _edges(facts, "SYNCS")
+    # The synced Secret has no YAML of its own, but it must still be a node.
+    assert any(n.label == "Secret" and n.name == "kafka-credentials" for n in facts.nodes)
+
+
+def test_csi_volume_is_a_use_of_the_class():
+    uses = [e for e in _facts().edges if e.rel == "USES" and e.dst_label == "SecretProviderClass"]
+    # search-indexer only mounts the vault files; it never reads the synced Secret.
+    assert any(e.src_name == "search-indexer" and e.props["via"] == "csi" for e in uses)
+
+
+def test_vault_objects_in_each_provider_format():
+    v = parse._vault_objects
+    azure = {"objects": "array:\n  - |\n    objectName: db-password\n    objectType: secret\n"}
+    aws = {"objects": "- objectName: db-password\n  objectType: secretsmanager\n"}
+    gcp = {"secrets": "- resourceName: projects/p/secrets/db-password/versions/latest\n  path: db.txt\n"}
+    assert v(azure) == ["db-password"]
+    assert v(aws) == ["db-password"]
+    assert v(gcp) == ["projects/p/secrets/db-password/versions/latest"]
+    assert v({"objects": "not: [valid"}) == []  # broken YAML is skipped, not a crash

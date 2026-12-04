@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "relate": {
+      "command": "relate",
+      "args": ["serve", "--mcp", "stdio", "--database", "data/blast-radius.rl", "--read-only"]
+    }
+  }
+}

@@ -26,10 +26,10 @@ spec:
         env:
         - name: USER_SERVICE_ADDR
           value: user-service:8080
-        - name: POSTGRES_USERS_ADDR
-          value: postgres-users:5432
-        - name: OTEL_COLLECTOR_ADDR
-          value: otel-collector:4317
+        - name: POSTGRES_USERS_URL
+          value: postgres://app@postgres-users:5432/app
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://otel-collector:4317
         - name: DB_PASSWORD
           valueFrom:
             secretKeyRef:

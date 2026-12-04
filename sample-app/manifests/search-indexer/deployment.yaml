@@ -26,17 +26,12 @@ spec:
         env:
         - name: KAFKA_ADDR
           value: kafka:9092
-        - name: ELASTICSEARCH_ADDR
-          value: elasticsearch:9200
+        - name: ELASTICSEARCH_URL
+          value: http://elasticsearch:9200
         - name: PRODUCTCATALOGSERVICE_ADDR
           value: productcatalogservice:3550
-        - name: OTEL_COLLECTOR_ADDR
-          value: otel-collector:4317
-        - name: KAFKA_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: kafka-credentials
-              key: password
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://otel-collector:4317
         envFrom:
         - configMapRef:
             name: platform-config
@@ -47,3 +42,14 @@ spec:
           limits:
             cpu: 500m
             memory: 512Mi
+        volumeMounts:
+        - name: kafka-credentials-kv
+          mountPath: /mnt/secrets-store/kafka-credentials-kv
+          readOnly: true
+      volumes:
+      - name: kafka-credentials-kv
+        csi:
+          driver: secrets-store.csi.k8s.io
+          readOnly: true
+          volumeAttributes:
+            secretProviderClass: kafka-credentials-kv

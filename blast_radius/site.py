@@ -3,7 +3,7 @@ site.py - build the one-page showcase (docs/index.html) from the Relate graph.
 
 Judges should not have to clone and run anything to understand the project. So this
 file asks the graph every question in advance (one impact report per Secret,
-ConfigMap, Deployment, Workflow and Action) and bakes the answers into a single
+ConfigMap, Workload, Workflow and Action) and bakes the answers into a single
 HTML page. GitHub Pages can then serve that page as a website.
 
 Nothing on the page is invented: every number comes from queries.py running against
@@ -24,15 +24,18 @@ TEMPLATE = Path(__file__).parent / "site_template.html"
 PLACEHOLDER = "/*__BLAST_DATA__*/null"  # the template's JavaScript reads `const DATA = <this>;`
 
 # Kinds of things a person might change. Each gets a pre-computed impact report.
-TARGET_LABELS = ["Secret", "ConfigMap", "Deployment", "Workflow", "Action"]
+TARGET_LABELS = ["Secret", "ConfigMap", "VaultSecret", "SecretProviderClass", "Workload", "Workflow", "Action"]
 
 # The stories shown as buttons at the top of the page: (target, title, why it matters).
 SCENARIOS = [
     ("secret/postgres-orders-credentials", "Rotate the orders database password",
-     "A routine security task. Five services read this password, and many more depend on them."),
+     "A routine security task. Six workloads read this password, including the 02:00 backup job, and many more depend on them."),
+    ("vaultsecret/shop-prod-kv/kafka-client-password", "Rotate a password in Azure Key Vault",
+     "Pods get it through a SecretProviderClass and only pick up a new value when they restart. "
+     "search-indexer reads the mounted file directly, so checking who reads the Kubernetes Secret misses one pod to restart. The vault view does not."),
     ("workflow/_build-and-push", "Edit the shared CI build workflow",
      "One YAML file that most pipelines reuse. A typo here stops every team from shipping."),
-    ("deployment/otel-collector", "Upgrade the tracing collector",
+    ("workload/otel-collector", "Upgrade the tracing collector",
      "Feels like plumbing, nobody lists it as a dependency. Every app we build sends data to it."),
     ("action/actions/checkout@v3", "GitHub retires actions/checkout@v3",
      "Which pipelines still pin the old version, and which customer-facing services do they ship?"),
@@ -61,10 +64,10 @@ def build_data(conn: relate.Connection, repo_url: str = DEFAULT_REPO_URL) -> dic
 
     # The service-to-service arrows, so the page can draw how the impact travels.
     depends_on = conn.execute(
-        "MATCH (a:Deployment)-[:DEPENDS_ON]->(b:Deployment) RETURN a.name AS src, b.name AS dst ORDER BY src, dst"
+        "MATCH (a:Workload)-[:DEPENDS_ON]->(b:Workload) RETURN a.name AS src, b.name AS dst ORDER BY src, dst"
     ).fetchall()
-    # Which team owns each Deployment (shown when you hover a box).
-    owners = conn.execute("MATCH (t:Team)-[:OWNS]->(d:Deployment) RETURN d.name AS deployment, t.name AS team").fetchall()
+    # Which team owns each workload (shown when you hover a box).
+    owners = conn.execute("MATCH (t:Team)-[:OWNS]->(w:Workload) RETURN w.name AS workload, t.name AS team").fetchall()
 
     return {
         "unbuilt": unbuilt_images(conn),
@@ -74,7 +77,7 @@ def build_data(conn: relate.Connection, repo_url: str = DEFAULT_REPO_URL) -> dic
         "scenarios": [{"target": k, "title": title, "why": why} for k, title, why in SCENARIOS if k in reports],
         "reports": reports,
         "depends_on": [[r["src"], r["dst"]] for r in depends_on],
-        "owners": {r["deployment"]: r["team"] for r in owners},
+        "owners": {r["workload"]: r["team"] for r in owners},
         "missing": queries.missing_dependencies(conn),
         "upstream_query": queries.UPSTREAM_QUERY,
     }
@@ -82,20 +85,20 @@ def build_data(conn: relate.Connection, repo_url: str = DEFAULT_REPO_URL) -> dic
 
 def unbuilt_images(conn: relate.Connection) -> list[dict]:
     """
-    Deployments whose image comes from one of OUR registries, yet no pipeline builds it.
+    Workloads whose image comes from one of OUR registries, yet no pipeline builds it.
     "Our registries" = the registries our pipelines push to (e.g. ghcr.io). This skips
     public images like postgres:16.4, which nobody here is expected to build.
     """
     rows = conn.execute(
-        "MATCH (d:Deployment)-[:RUNS]->(i:Image) "
+        "MATCH (d:Workload)-[:RUNS]->(i:Image) "
         # OPTIONAL MATCH keeps the row even when nothing matches (w is then null), like a LEFT JOIN.
         "OPTIONAL MATCH (w:Workflow)-[:BUILDS]->(i) "
-        "RETURN d.name AS deployment, i.name AS image, i.repo AS repo, count(w) AS builders ORDER BY deployment"
+        "RETURN d.name AS workload, i.name AS image, i.repo AS repo, count(w) AS builders ORDER BY workload"
     ).fetchall()
     # The registry is the part before the first '/', e.g. 'ghcr.io' in 'ghcr.io/example-shop/api'.
     ours = {r["repo"].split("/")[0] for r in rows if r["builders"] > 0}
     return [
-        {"deployment": r["deployment"], "image": r["image"]}
+        {"workload": r["workload"], "image": r["image"]}
         for r in rows
         if r["builders"] == 0 and r["repo"].split("/")[0] in ours
     ]

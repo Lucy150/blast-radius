@@ -24,12 +24,12 @@ spec:
         ports:
         - containerPort: 8080
         env:
-        - name: POSTGRES_USERS_ADDR
-          value: postgres-users:5432
-        - name: REDIS_SESSION_ADDR
-          value: redis-session:6379
-        - name: OTEL_COLLECTOR_ADDR
-          value: otel-collector:4317
+        - name: POSTGRES_USERS_URL
+          value: postgres://app@postgres-users:5432/app
+        - name: REDIS_SESSION_HOST
+          value: redis-session
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://otel-collector:4317
         - name: DB_PASSWORD
           valueFrom:
             secretKeyRef:

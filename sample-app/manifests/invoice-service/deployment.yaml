@@ -28,10 +28,10 @@ spec:
           value: order-service:8080
         - name: PDF_RENDERER_ADDR
           value: pdf-renderer:8080
-        - name: POSTGRES_ORDERS_ADDR
-          value: postgres-orders:5432
-        - name: OTEL_COLLECTOR_ADDR
-          value: otel-collector:4317
+        - name: POSTGRES_ORDERS_URL
+          value: postgres://app@postgres-orders:5432/app
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://otel-collector:4317
         - name: DB_PASSWORD
           valueFrom:
             secretKeyRef:

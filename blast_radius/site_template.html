@@ -120,8 +120,8 @@
   <div class="wrap">
     <p class="eyebrow">Relate by Neo4j Hackathon · Kubernetes + GitHub Actions</p>
     <h1>If I change this, <span>what breaks?</span></h1>
-    <p class="lede">Friday, 17:40. Someone rotates a database password. Five services restart, and with them
-      the checkout page, the mobile API and the admin portal: eight teams paged. Nobody knew they were
+    <p class="lede">Friday, 17:40. Someone rotates a database password. Six workloads restart, the 02:00 backup job
+      will fail tonight, and the checkout page, the mobile API and the admin portal go down with them: eight teams paged. Nobody knew they were
       connected. The answer was in the YAML, spread across dozens of files and pipelines.</p>
     <p class="lede muted"><b>Blast Radius</b> reads Kubernetes manifests and GitHub Actions workflows into a
       <b>Relate</b> graph, then follows the connections to answer that question before you press merge.</p>
@@ -134,8 +134,9 @@
   <section id="try">
     <div class="wrap">
       <h2>Pick a change</h2>
-      <p class="sub">The sample is a 44-service shop: Google's Online Boutique plus a realistic platform around it
-        (databases, Kafka, auth, orders, logistics, data), with a CI pipeline per service.</p>
+      <p class="sub">The sample is a <span id="count-workloads"></span>-workload shop: Google's Online Boutique plus a realistic
+        platform around it (Postgres and Kafka StatefulSets, a tracing DaemonSet, backup and report CronJobs, auth,
+        orders, logistics, data), with a CI pipeline per service.</p>
       <div class="scenarios" id="scenarios"></div>
       <div class="picker"><label>Or pick any resource in the graph: <select id="picker"></select></label></div>
 
@@ -167,7 +168,7 @@
       </div>
       <h3 style="font-size:15px;margin:10px 0 6px">Where does <code>DEPENDS_ON</code> come from?</h3>
       <p class="sub" style="margin-bottom:10px">It's derived once, when the YAML is loaded: if A calls a Service that selects B, then A depends on B.</p>
-      <pre><span class="kw">MATCH</span> (a:Deployment)-[:CALLS]-&gt;(:Service)-[:SELECTS]-&gt;(b:Deployment)
+      <pre><span class="kw">MATCH</span> (a:Workload)-[:CALLS]-&gt;(:Service)-[:SELECTS]-&gt;(b:Workload)
 <span class="kw">WHERE</span> a &lt;&gt; b
 <span class="kw">MERGE</span> (a)-[:DEPENDS_ON]-&gt;(b)</pre>
     </div>
@@ -183,27 +184,43 @@
 
   <section>
     <div class="wrap">
+      <h2>Ask the graph from an AI agent</h2>
+      <p class="sub">The same Relate file is served to AI agents over MCP, read-only. Open the repo in Claude Code,
+        Cursor or Codex, and the agent writes its own Cypher against the graph. <code>AGENTS.md</code> gives it the
+        model and a tested query cookbook.</p>
+      <pre>relate serve --mcp stdio --database data/blast-radius.rl --read-only   <span class="cm"># started for you by .mcp.json</span>
+
+<span class="cm">You:</span>   Is it safe to rotate postgres-orders-credentials on a Friday? Who do I warn?
+<span class="cm">Agent:</span> calls read_cypher → 5 services read it, 8 more call them, 3 public URLs, 8 teams …</pre>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
       <h2>How it works</h2>
       <div class="flow">
         <div>Kubernetes YAML<br>GitHub Actions YAML</div><i>→ parse.py →</i>
         <div>nodes + edges</div><i>→ graph.py (Cypher MERGE) →</i>
         <div class="relate">Relate graph<br><code>data/blast-radius.rl</code></div><i>→ queries.py (Cypher) →</i>
-        <div>CLI · JSON · this page</div>
+        <div>CLI · JSON · this page · AI agents (MCP)</div>
       </div>
       <p class="sub">Relate runs <b>embedded, in single-file mode</b>: no server, one file you can download and query.
         The CLI opens it read-only, so asking questions can never change it.</p>
       <div class="tablewrap"><table>
         <thead><tr><th>From</th><th>Relationship</th><th>To</th><th>Read from</th></tr></thead>
         <tbody>
-          <tr><td>Deployment</td><td><code>USES</code></td><td>Secret / ConfigMap</td><td><code>env.valueFrom</code>, <code>envFrom</code>, volumes</td></tr>
-          <tr><td>Deployment</td><td><code>CALLS</code></td><td>Service</td><td>env vars like <code>ORDER_SERVICE_ADDR=order-service:8080</code></td></tr>
-          <tr><td>Service</td><td><code>SELECTS</code></td><td>Deployment</td><td>selector matches pod labels</td></tr>
+          <tr><td>Workload</td><td><code>USES</code></td><td>Secret / ConfigMap</td><td><code>env.valueFrom</code>, <code>envFrom</code>, volumes</td></tr>
+          <tr><td>Workload</td><td><code>USES</code></td><td>SecretProviderClass</td><td>CSI volume <code>volumeAttributes.secretProviderClass</code></td></tr>
+          <tr><td>SecretProviderClass</td><td><code>FETCHES</code> / <code>SYNCS</code></td><td>VaultSecret / Secret</td><td><code>parameters.objects</code> (e.g. Azure Key Vault), <code>secretObjects</code></td></tr>
+          <tr><td>Workload</td><td><code>CALLS</code></td><td>Service</td><td>env vars ending in <code>_ADDR</code>, <code>_URL</code>, <code>_HOST</code>, <code>_ENDPOINT</code>, e.g. <code>DATABASE_URL=postgres://app@postgres-orders:5432/app</code></td></tr>
+          <tr><td>Service</td><td><code>SELECTS</code></td><td>Workload</td><td>selector matches pod labels</td></tr>
           <tr><td>Ingress</td><td><code>ROUTES_TO</code></td><td>Service</td><td>Ingress rules (public URLs)</td></tr>
-          <tr><td>Team</td><td><code>OWNS</code></td><td>Deployment</td><td><code>team</code> label</td></tr>
-          <tr><td>Deployment</td><td><code>RUNS</code> / <code>RUNS_AS</code></td><td>Image / ServiceAccount</td><td>pod spec</td></tr>
+          <tr><td>Team</td><td><code>OWNS</code></td><td>Workload</td><td><code>team</code> label</td></tr>
+          <tr><td>Workload</td><td><code>RUNS</code> / <code>RUNS_AS</code></td><td>Image / ServiceAccount</td><td>pod spec</td></tr>
           <tr><td>Workflow</td><td><code>BUILDS</code></td><td>Image</td><td><code>docker/build-push-action</code>, <code>docker build -t</code>, reusable-workflow inputs</td></tr>
           <tr><td>Workflow</td><td><code>REUSES</code> / <code>USES_ACTION</code></td><td>Workflow / Action</td><td><code>jobs.*.uses</code>, <code>steps[].uses</code></td></tr>
-          <tr><td>Deployment</td><td><code>DEPENDS_ON</code></td><td>Deployment</td><td>derived: <code>CALLS</code> + <code>SELECTS</code></td></tr>
+          <tr><td>Workload</td><td><code>DEPENDS_ON</code></td><td>Workload</td><td>derived: <code>CALLS</code> + <code>SELECTS</code></td></tr>
+          <tr><td colspan="4"><i>Workload</i> = Deployment, StatefulSet, DaemonSet, CronJob or Job; the real kind is in its <code>kind</code> property.</td></tr>
         </tbody>
       </table></div>
     </div>
@@ -228,7 +245,9 @@ const DATA = /*__BLAST_DATA__*/null;
 const $ = (id) => document.getElementById(id);              // shortcut for getElementById
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-const KIND_NAMES = {secret: "Secret", configmap: "ConfigMap", deployment: "Deployment", workflow: "Workflow", action: "Action"};
+const KIND_NAMES = {secret: "Secret", configmap: "ConfigMap", vaultsecret: "Key Vault secret", secretproviderclass: "SecretProviderClass", workload: "Workload", workflow: "Workflow", action: "Action"};
+// Short tags shown after a workload's name in the diagram; Deployments (the common case) get none.
+const KIND_TAGS = {StatefulSet: "sts", DaemonSet: "ds", CronJob: "cron", Job: "job"};
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 // Create an SVG element with attributes, e.g. svg("rect", {x: 1, y: 2}).
@@ -250,9 +269,10 @@ function renderStatic() {
   const s = DATA.stats, n = s.nodes, r = s.relationships;
   const rels = Object.values(r).reduce((a, b) => a + b, 0);
   $("stats").innerHTML = [
-    [n.Deployment, "services"], [n.Workflow, "CI workflows"], [n.Team, "teams"],
+    [n.Workload, "workloads"], [n.Workflow, "CI workflows"], [n.Team, "teams"],
     [Object.values(n).reduce((a, b) => a + b, 0), "graph nodes"], [rels, "relationships"],
   ].map(([v, l]) => `<div class="stat"><b>${v ?? 0}</b><span>${l}</span></div>`).join("");
+  $("count-workloads").textContent = n.Workload;
 
   // Scenario buttons.
   $("scenarios").innerHTML = DATA.scenarios.map((s) =>
@@ -279,7 +299,7 @@ function renderStatic() {
   const items = DATA.missing.map((m) =>
     `<li><b>${esc(m.service)}</b> is called by <b>${esc(m.caller)}</b> (<code>${esc(m.env_var)}</code>) but is not deployed. A guaranteed error at runtime.</li>`);
   for (const u of DATA.unbuilt)
-    items.push(`<li><b>${esc(u.deployment)}</b> runs <code>${esc(u.image)}</code> from our own registry, but no pipeline in the repo builds it. Who ships a fix? <a href="#deployment/${esc(u.deployment)}">See its blast radius</a>.</li>`);
+    items.push(`<li><b>${esc(u.workload)}</b> runs <code>${esc(u.image)}</code> from our own registry, but no pipeline in the repo builds it. Who ships a fix? <a href="#workload/${esc(u.workload)}">See its blast radius</a>.</li>`);
   for (const a of DATA.outdated_actions)
     items.push(`<li><a href="#action/${esc(a.action)}"><code>${esc(a.action)}</code></a> is still used by ${esc(a.workflows.join(", "))}, while other pipelines already use <code>${esc(a.latest)}</code>.</li>`);
   $("findings").innerHTML = items.join("");
@@ -327,10 +347,10 @@ function select(key) {
   $("teams").innerHTML = list(Object.entries(r.teams_to_notify).map(([team, ds]) => `<li><b>${esc(team)}</b>: ${esc(ds.join(", "))}</li>`)) || `<p class="none">nobody</p>`;
   $("pipelines").innerHTML = list(Object.entries(r.build_pipelines).map(([wf, ds]) => `<li><code>${esc(wf)}.yml</code> builds ${esc(ds.join(", "))}</li>`))
     || `<p class="none">No pipeline builds these images: third-party image, or built outside this repo.</p>`;
-  $("public").innerHTML = list(r.public_entry_points.map((p) => `<li><b>${esc(p.host)}</b> → ${esc(p.service)} → ${esc(p.deployment)}</li>`))
+  $("public").innerHTML = list(r.public_entry_points.map((p) => `<li><b>${esc(p.host)}</b> → ${esc(p.service)} → ${esc(p.workload)}</li>`))
     || `<p class="none">Not customer-facing.</p>`;
 
-  $("q1note").innerHTML = `With <code>$name = "${esc(t.name)}"</code>, <code>$ns = "${esc(t.namespace)}"</code>, this returned ${plural(r.directly_affected.length, "Deployment")}.`;
+  $("q1note").innerHTML = `With <code>$name = "${esc(t.name)}"</code>, <code>$ns = "${esc(t.namespace)}"</code>, this returned ${plural(r.directly_affected.length, "workload")}.`;
   $("q1").innerHTML = highlightCypher(r.direct_query);
   $("q2").innerHTML = highlightCypher(DATA.upstream_query);
   drawRipple(r);
@@ -348,9 +368,11 @@ function drawRipple(r) {
   for (const [d, h] of Object.entries(up)) level[d] = 1 + h;
 
   const cols = [[{id: "t", label: `${r.target.kind}: ${r.target.name}`, kind: "target"}]];
-  cols.push(r.directly_affected.map((d) => ({id: d, label: d, kind: "direct"})));
+  // A workload's box shows its name plus a short kind tag, e.g. "db-backup · cron".
+  const named = (d) => KIND_TAGS[r.kinds[d]] ? `${d} · ${KIND_TAGS[r.kinds[d]]}` : d;
+  cols.push(r.directly_affected.map((d) => ({id: d, label: named(d), kind: "direct"})));
   for (let h = 1; h <= maxHop; h++)
-    cols.push(Object.keys(up).filter((d) => up[d] === h).sort().map((d) => ({id: d, label: d, kind: "up" + Math.min(h, 3)})));
+    cols.push(Object.keys(up).filter((d) => up[d] === h).sort().map((d) => ({id: d, label: named(d), kind: "up" + Math.min(h, 3)})));
   const hosts = [...new Set(r.public_entry_points.map((p) => p.host))].sort();
   if (hosts.length) cols.push(hosts.map((h) => ({id: "host:" + h, label: h, kind: "public"})));
 
@@ -382,7 +404,7 @@ function drawRipple(r) {
   for (const d of r.directly_affected) edges.push(["t", d]);
   for (const [a, b] of DATA.depends_on)                    // a DEPENDS_ON b: impact flows from b to a
     if (level[a] && level[b] && level[a] === level[b] + 1) edges.push([b, a]);
-  for (const p of r.public_entry_points) if (pos[p.deployment]) edges.push([p.deployment, "host:" + p.host]);
+  for (const p of r.public_entry_points) if (pos[p.workload]) edges.push([p.workload, "host:" + p.host]);
   for (const [from, to] of edges) {
     const a = pos[from], b = pos[to];
     if (!a || !b) continue;
@@ -403,8 +425,9 @@ function drawRipple(r) {
     if (n.kind === "target") txt.setAttribute("style", "fill:var(--bg);font-weight:600");
     g.append(txt);
     const team = DATA.owners[n.id];
-    g.append(svg("title", {}, n.label + (team ? ` (owned by ${team})` : "") + (clickable ? "\nClick: what if this service fails?" : "")));
-    if (clickable) g.addEventListener("click", () => select("deployment/" + n.id));
+    const kind = r.kinds[n.id] ? ` · ${r.kinds[n.id]}` : "";  // full kind name in the tooltip
+    g.append(svg("title", {}, (n.kind === "target" ? n.label : n.id.replace(/^host:/, "")) + kind + (team ? ` (owned by ${team})` : "") + (clickable ? "\nClick: what if this one fails?" : "")));
+    if (clickable) g.addEventListener("click", () => select("workload/" + n.id));
     el.append(g);
   }));
 }

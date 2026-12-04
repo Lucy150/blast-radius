@@ -24,10 +24,10 @@ spec:
         ports:
         - containerPort: 8080
         env:
-        - name: CLICKHOUSE_ADDR
-          value: clickhouse:8123
-        - name: OTEL_COLLECTOR_ADDR
-          value: otel-collector:4317
+        - name: CLICKHOUSE_URL
+          value: http://clickhouse:8123
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://otel-collector:4317
         envFrom:
         - configMapRef:
             name: platform-config

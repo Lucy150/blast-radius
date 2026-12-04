@@ -27,16 +27,16 @@ cli.py                              prints a tree, or JSON with --json
 Each step is in its own file so you can test and change it on its own.
 
 ### Graph words you need
-- **Node**: a thing. Here: a Deployment, Service, Secret, ConfigMap, ServiceAccount, Ingress, Image, Team, Workflow (a CI pipeline file) or Action (a GitHub Action at one version, e.g. `actions/checkout@v4`).
-- **Label**: the node's type, written `:Deployment`.
+- **Node**: a thing. Here: a Workload (Deployment, StatefulSet, DaemonSet, CronJob or Job), Service, Secret, ConfigMap, ServiceAccount, Ingress, Image, Team, Workflow (a CI pipeline file) or Action (a GitHub Action at one version, e.g. `actions/checkout@v4`).
+- **Label**: the node's type, written `:Workload`.
 - **Relationship** (edge): an arrow between two nodes with a type, written `-[:USES]->`.
 - **Property**: a key/value stored on a node or relationship, e.g. `name: "cartservice"`.
 - **Cypher**: the query language. You draw the pattern you want with ASCII art:
-  `(d:Deployment)-[:USES]->(s:Secret)` means "a Deployment d that USES a Secret s".
+  `(w:Workload)-[:USES]->(s:Secret)` means "a workload w that USES a Secret s".
 
 ### Why a graph?
 "What breaks if I rotate this Secret?" really means:
-Secret ← used by Deployment ← selected by Service ← called by other Deployments ← … ← Ingress.
+Secret ← used by a workload ← selected by Service ← called by other workloads ← … ← Ingress.
 That is a chain of hops. A graph database follows hops directly. A list or table would need
 a join for every hop.
 
@@ -55,6 +55,8 @@ a join for every hop.
 | `data/blast-radius.rl` | Created by `ingest`. Commit it for the judges. |
 | `docs/index.html` | The showcase web page, created by `python -m blast_radius site`. GitHub Pages serves it. Don't edit it by hand: edit `blast_radius/site_template.html` and re-run `site`. |
 | `docs/screenshot.png` | Picture of the page, shown at the top of the README. |
+| `.mcp.json` | Tells MCP clients (Claude Code, Cursor, ...) to start `relate serve --mcp stdio --database data/blast-radius.rl --read-only`. MCP = Model Context Protocol, a standard way for AI tools to call outside tools. The server offers `get_schema` and `read_cypher`. `--read-only` means there is no write tool at all. |
+| `AGENTS.md` | Instructions for AI agents: how to connect, the graph model, which way the arrows point, and a cookbook of Cypher queries. `tests/test_agents_doc.py` runs every query in it, so the examples can't silently go stale. |
 
 ---
 
@@ -91,9 +93,19 @@ default would be shared by every object, which is a classic Python bug.
 ### Small helpers
 - `_ns(obj)`: namespace, or `"default"` if missing. Note the chained `.get(...)`: it never crashes on missing keys.
 - `_name(obj)`: `metadata.name`.
-- `_containers(deployment)`: init containers + containers of the pod template.
-- `_parse_host_port("http://cartservice.default.svc:7070")` → `"cartservice"`:
-  drop the `scheme://`, keep what's before `:`, keep what's before the first `.`.
+- `_pod_template(workload)`: where the pods are described. Deployments, StatefulSets, DaemonSets
+  and Jobs keep it at `spec.template`. A CronJob creates Jobs, so its template is one level deeper,
+  at `spec.jobTemplate.spec.template`.
+- `_containers(workload)`: init containers + containers of that pod template.
+- `_parse_host_port(value, bare_ok=False)` finds the Service name inside an address, step by step:
+  1. give up on empty values and `$(VAR)` references;
+  2. drop `scheme://` (remembering there was one), then `user:password@`, then `/path?query`;
+  3. drop `:port`. With no port and no scheme it is not an address, unless `bare_ok` (used for `*_HOST` vars);
+  4. a dotted name counts only if it has a `.svc` part (`cart.default.svc.cluster.local`).
+     `api.stripe.com` and `10.0.0.5` are outside the cluster, so they return `None`;
+  5. keep the first part, and reject `localhost` and anything that isn't a valid Kubernetes name
+     (`K8S_NAME` regular expression).
+  Examples: `postgres://app@postgres-orders:5432/app` → `postgres-orders`; `http://otel-collector:4317` → `otel-collector`.
 
 ### `extract_facts(resources)`: the heart of the parser
 **Pass 1** first builds `services`, a dict keyed by `(namespace, name)`, so we can tell
@@ -106,19 +118,45 @@ Then it loops over every object and branches on `kind`:
 | Secret, ConfigMap, ServiceAccount | just a node |
 | Service | a node with its `type` |
 | Ingress | a node, plus `ROUTES_TO` edges from `spec.rules[].http.paths[].backend.service.name` |
-| Deployment | a node, plus: `Team -OWNS->` (from the `team` label), `RUNS_AS` (serviceAccountName), `USES` (volumes, `envFrom`, `env.valueFrom`), `RUNS` (image), `CALLS` (env vars ending in `_ADDR`) |
+| SecretProviderClass | a node (`provider`, `vault`), a `VaultSecret` node + `FETCHES` edge per vault object, and a `Secret` node + `SYNCS` edge per `secretObjects` entry |
+| Deployment, StatefulSet, DaemonSet, CronJob, Job (`WORKLOAD_KINDS`) | a `Workload` node with `kind` (plus `replicas`, or `schedule` for CronJobs), plus: `Team -OWNS->` (from the `team` label), `RUNS_AS` (serviceAccountName), `USES` (volumes, `envFrom`, `env.valueFrom`; a CSI volume with `volumeAttributes.secretProviderClass` gives `USES {via: 'csi'}` to that SecretProviderClass), `RUNS` (image), `CALLS` (address env vars, see below) |
+
+Why one `Workload` label instead of five? Every impact question ("who reads this Secret?",
+"who calls this?") is the same for all kinds. One label keeps every query one pattern. The
+real kind is still there in the `kind` property, e.g. `MATCH (w:Workload {kind: 'CronJob'})`.
 
 The **CALLS** rule is the clever bit. Online Boutique wires services together with env vars
-like `CART_SERVICE_ADDR: "cartservice:7070"`. If the name ends in `_ADDR` and the value looks
-like `host:port`, the Deployment calls the Service `host`. If that Service does not exist,
+like `CART_SERVICE_ADDR: "cartservice:7070"`. Real apps also use `DATABASE_URL`, `REDIS_HOST` or
+`OTEL_EXPORTER_OTLP_ENDPOINT`. So if the name ends in one of `CALL_SUFFIXES` (`_ADDR`, `_ADDRESS`,
+`_URL`, `_URI`, `_HOST`, `_ENDPOINT`) and `_parse_host_port` finds a Service name in the value,
+the workload calls that Service. `name.endswith(CALL_SUFFIXES)` works because `endswith`
+accepts a tuple. If that Service does not exist,
 we still create it with `missing: True`. That is a real risk worth reporting.
 
-**Pass 2** connects Services to Deployments. A Service selects a Deployment when
-**every** `key: value` in the Service's `spec.selector` appears in the Deployment's
-`spec.template.metadata.labels`. That's what `all(pod_labels.get(k) == v for k, v in selector.items())`
+**SecretProviderClass** (the Secrets Store CSI driver, e.g. Azure Key Vault) gets its own branch.
+It describes which vault secrets a pod receives when it mounts the class as a CSI volume. Three things
+come out of it:
+- `_vault_objects(params)` reads the list of vault secrets. Providers store that list as **YAML text
+  inside YAML** (`parameters.objects`), so we `yaml.safe_load` it a second time. Azure wraps it in
+  `array:` and writes each entry as yet another small YAML text (the `- |` lines), so each string entry
+  is loaded once more. AWS writes a plain list. GCP calls it `secrets` and uses `resourceName`. Broken
+  text returns `[]` instead of stopping the whole ingest.
+- Each object becomes a `VaultSecret` node named `<vault>/<object>` (e.g. `shop-prod-kv/kafka-client-password`).
+  It has no namespace, because the vault is outside the cluster.
+- `secretObjects` tells the driver to copy values into a normal Kubernetes Secret. That Secret has no
+  YAML anywhere (the driver creates it at runtime), so the parser creates its `Secret` node here, with
+  `synced_by` set to the class name.
+
+Why this matters: pods only receive a new vault value when they restart. Some pods read the synced
+Secret as an env var, others read the mounted file. Asking "who reads the Kubernetes Secret?" misses the
+second group. Starting from the `VaultSecret` finds both.
+
+**Pass 2** connects Services to workloads. A Service selects a workload when
+**every** `key: value` in the Service's `spec.selector` appears in the labels of the workload's
+pod template (`_pod_template(w)["metadata"]["labels"]`). That's what `all(pod_labels.get(k) == v for k, v in selector.items())`
 checks. This is exactly how Kubernetes decides which pods get a Service's traffic.
 
-The same node can be added twice (e.g. the same Image used by two Deployments). That's fine:
+The same node can be added twice (e.g. the same Image used by two workloads). That's fine:
 `graph.py` uses `MERGE`, which never creates duplicates.
 
 ### CI workflows: `load_workflows`, `image_repo`, pass 3
@@ -174,14 +212,14 @@ only allows names from a fixed list.
 3. **Edges**: grouped by (source label, type, target label):
    ```cypher
    UNWIND $rows AS row
-   MATCH (a:Deployment {name: row.src, namespace: row.namespace})
+   MATCH (a:Workload {name: row.src, namespace: row.namespace})
    MATCH (b:Secret {name: row.dst, namespace: row.namespace})
    MERGE (a)-[r:USES]->(b)
    SET r += row.props
    ```
 4. **Derived `DEPENDS_ON`**:
    ```cypher
-   MATCH (a:Deployment)-[:CALLS]->(:Service)-[:SELECTS]->(b:Deployment)
+   MATCH (a:Workload)-[:CALLS]->(:Service)-[:SELECTS]->(b:Workload)
    WHERE a <> b
    MERGE (a)-[:DEPENDS_ON]->(b)
    ```
@@ -199,49 +237,59 @@ only allows names from a fixed list.
 
 ### `parse_target("secret/redis-cart-auth")`
 Splits on the **first** `/` only (`split("/", 1)`), because image names contain `/`.
-`KIND_ALIASES` lets you type `svc`, `cm`, `deploy`, `sa`.
+`KIND_ALIASES` lets you type `svc`, `cm`, `deploy`, `sa`, `spc` (SecretProviderClass) and `kv` (VaultSecret).
+A vault secret name contains a `/` itself (`kv/shop-prod-kv/kafka-client-password`); splitting on the first `/` keeps it whole.
 
 ### `directly_affected`
 Builds a pattern from `DIRECT_PATTERNS`. For a Secret:
 ```cypher
-MATCH (t:Secret {name: $name, namespace: $ns})<-[:USES]-(d:Deployment)
+MATCH (t:Secret {name: $name, namespace: $ns})<-[:USES]-(w:Workload)
 RETURN DISTINCT d.name AS name ORDER BY name
 ```
-The arrow `<-[:USES]-` points left, because the Deployment uses the Secret.
-`DISTINCT` removes duplicates (a Deployment may use the Secret twice).
+The arrow `<-[:USES]-` points left, because the workload uses the Secret.
+`DISTINCT` removes duplicates (a workload may use the Secret twice).
 
 For a **Workflow** the pattern is longer:
 ```cypher
-MATCH (t:Workflow {name: $name})<-[:REUSES*0..5]-(:Workflow)-[:BUILDS]->(:Image)<-[:RUNS]-(d:Deployment)
+MATCH (t:Workflow {name: $name})<-[:REUSES*0..5]-(:Workflow)-[:BUILDS]->(:Image)<-[:RUNS]-(w:Workload)
 ```
-Read it right to left: Deployments that run an Image that some Workflow builds, where that
+Read it right to left: workloads that run an Image that some Workflow builds, where that
 Workflow reuses the target through **0 to 5** `REUSES` hops. `*0..5` allows **zero** hops, and
 then the middle `(:Workflow)` is the target itself. So one pattern covers both "this pipeline
 builds it" and "a pipeline that reuses this shared workflow builds it". For an **Action**, the
 pattern starts with `<-[:USES_ACTION]-(:Workflow)` and continues the same way.
 
+For a **SecretProviderClass** the same trick makes one step optional:
+```cypher
+MATCH (t:SecretProviderClass {name: $name, namespace: $ns})-[:SYNCS*0..1]->()<-[:USES]-(w:Workload)
+```
+With **0** `SYNCS` hops, the empty `()` is the class itself, so this finds pods that mount it.
+With **1** hop, `()` is the synced Secret, so this finds pods that read that Secret. A **VaultSecret**
+target puts `<-[:FETCHES]-(:SecretProviderClass)` in front, so it finds every class that fetches the
+vault secret, then the same two kinds of pods.
+
 ### `upstream_callers`: variable-length paths
 ```cypher
-MATCH p = (up:Deployment)-[:DEPENDS_ON*1..10]->(d:Deployment)
+MATCH p = (up:Workload)-[:DEPENDS_ON*1..10]->(w:Workload)
 WHERE d.name IN $names AND d.namespace = $ns AND NOT up.name IN $names
 RETURN up.name AS name, min(length(p)) AS hops
 ```
 - `*1..10` = follow 1 to 10 `DEPENDS_ON` hops.
 - `p = ...` names the whole path. `length(p)` counts its hops.
 - `min(...)` keeps the shortest distance when there are several routes.
-- `NOT up.name IN $names` skips Deployments already counted as directly affected.
+- `NOT up.name IN $names` skips workloads already counted as directly affected.
 
 ### `public_entry_points`
-`(i:Ingress)-[r:ROUTES_TO]->(s:Service)-[:SELECTS]->(d:Deployment)`: is anything affected
+`(i:Ingress)-[r:ROUTES_TO]->(s:Service)-[:SELECTS]->(w:Workload)`: is anything affected
 reachable from the internet? `r.host` reads a property stored on the relationship.
 
 ### `owning_teams`
 `collect(d.name)` gathers names into a list per team, a bit like SQL `GROUP BY`.
 
 ### `build_pipelines`
-`(w:Workflow)-[:BUILDS]->(:Image)<-[:RUNS]-(d:Deployment)`: the pipelines that build the
-directly affected Deployments, i.e. the ones you run to ship a fix. `collect(DISTINCT d.name)`
-gathers the names per workflow without repeats. A Deployment on a public image (postgres)
+`(wf:Workflow)-[:BUILDS]->(:Image)<-[:RUNS]-(w:Workload)`: the pipelines that build the
+directly affected workloads, i.e. the ones you run to ship a fix. `collect(DISTINCT w.name)`
+gathers the names per workflow without repeats. A workload on a public image (postgres)
 has none.
 
 ### `impact(conn, target)`
@@ -277,7 +325,7 @@ serves static files: it can't run Python or open the `.rl` file. So `site.py` as
 graph every question **in advance** and saves the answers inside the page.
 
 - `build_data(conn)`:
-  1. finds every Secret, ConfigMap, Deployment, Workflow and Action
+  1. finds every Secret, ConfigMap, VaultSecret, SecretProviderClass, Workload, Workflow and Action
      (`WHERE labels(n)[0] IN $labels`);
   2. runs `queries.impact()` for each one, the **same function** the CLI uses, and stores the
      Cypher text from `queries.direct_query()` so the page can show what ran;
@@ -325,11 +373,20 @@ per service (`manifests/cartservice/deployment.yaml`, ...), plus `manifests/shar
 with the Secrets, ConfigMap and an Ingress. The data already hides a surprise:
 `frontend` calls a `shoppingassistantservice` that isn't deployed.
 
-On top of that, `generate_platform.py` adds 32 platform services (databases, Kafka, auth,
-orders, logistics, data, an admin portal), their Secrets/ConfigMaps/Ingresses, and a GitHub
+On top of that, `generate_platform.py` adds 34 platform workloads (Postgres/Kafka/Elasticsearch/
+ClickHouse StatefulSets, an OpenTelemetry DaemonSet, backup and report CronJobs, auth, orders,
+logistics, data, an admin portal), their Secrets/ConfigMaps/Ingresses, and a GitHub
 Actions pipeline per first-party service in `sample-app/workflows/`. The script is a list of
 tables (`INFRA`, `APPS`, `BOUTIQUE_PIPELINES`) plus small functions that turn one row into a
-Deployment/Service/ServiceAccount dict or a workflow dict. `yaml.safe_dump` writes the dicts as YAML.
+workload (`workload()` builds a Deployment, StatefulSet, DaemonSet or CronJob)/Service/ServiceAccount
+dict or a workflow dict. `call_env()` writes addresses in four real-world styles (`_ADDR`, `_URL`
+with `user@`, bare `_HOST`, `_ENDPOINT`). `write_workload()` deletes the old file when a kind
+changes (e.g. `deployment.yaml` → `statefulset.yaml`). `yaml.safe_dump` writes the dicts as YAML.
+The Kafka password lives in Azure Key Vault: `SECRET_PROVIDER_CLASSES` writes
+`manifests/platform-shared/secretproviderclasses.yaml`, and `csi_classes()` adds the CSI volume to every
+workload that reads the synced `kafka-credentials` Secret (the driver only creates it while a pod
+mounts the class). `search-indexer` mounts the files without reading the Secret: it replays the
+"missed one service during a password rotation" incident.
 `checkoutservice → order-service` and `frontend → auth-service` were added by hand to join
 the two halves, so a database change can reach the public shop.
 

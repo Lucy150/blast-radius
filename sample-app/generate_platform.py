@@ -10,7 +10,7 @@ Run it from the project root after changing a table:
     python sample-app/generate_platform.py
 
 What it writes (and overwrites):
-    sample-app/manifests/<new-service>/   deployment.yaml, service.yaml, serviceaccount.yaml
+    sample-app/manifests/<new-service>/   <kind>.yaml (deployment/statefulset/daemonset/cronjob), service.yaml, serviceaccount.yaml
     sample-app/manifests/platform-shared/ secrets.yaml, configmaps.yaml, ingress.yaml
     sample-app/workflows/                 one pipeline per first-party service + the shared one
 
@@ -53,29 +53,48 @@ BOUTIQUE_PORTS = {
 # ---------------------------------------------------------------------------
 # The services. One dict per service. Keys:
 #   team      owning team (becomes the 'team' label -> Team node)
+#   kind      Deployment (default), StatefulSet, DaemonSet or CronJob
+#   schedule  CronJobs only: when it runs, in cron syntax
 #   image     only for third-party images; first-party ones are built by a pipeline
-#   port      the port the Service exposes (default 8080)
+#   port      the port the Service exposes (default 8080; None = no Service, e.g. a CronJob)
 #   lang      programming language -> which setup action its pipeline uses
 #   calls     Services it calls -> env vars like ORDER_SERVICE_ADDR=order-service:8080
 #   secrets   {ENV_VAR: (secret name, key)} -> secretKeyRef env vars
+#   csi       SecretProviderClasses to mount as files (added automatically when a secret is synced by one)
 #   pipeline  "reusable" (calls the shared workflow), "legacy" (old inline docker
 #             build), or None (no pipeline in this repo)
 # ---------------------------------------------------------------------------
 INFRA = {
     # Shared infrastructure, run from public images. Owned by the platform team.
-    "postgres-orders": {"image": "postgres:16.4", "port": 5432, "secrets": {"POSTGRES_PASSWORD": ("postgres-orders-credentials", "password")}},
-    "postgres-users": {"image": "postgres:16.4", "port": 5432, "secrets": {"POSTGRES_PASSWORD": ("postgres-users-credentials", "password")}},
-    "kafka": {"image": "bitnami/kafka:3.7.1", "port": 9092, "secrets": {"KAFKA_CLIENT_PASSWORDS": ("kafka-credentials", "password")}},
+    # Databases and Kafka keep data on disk, so they are StatefulSets, like in real clusters.
+    "postgres-orders": {"kind": "StatefulSet", "image": "postgres:16.4", "port": 5432, "secrets": {"POSTGRES_PASSWORD": ("postgres-orders-credentials", "password")}},
+    "postgres-users": {"kind": "StatefulSet", "image": "postgres:16.4", "port": 5432, "secrets": {"POSTGRES_PASSWORD": ("postgres-users-credentials", "password")}},
+    "kafka": {"kind": "StatefulSet", "image": "bitnami/kafka:3.7.1", "port": 9092, "secrets": {"KAFKA_CLIENT_PASSWORDS": ("kafka-credentials", "password")}},
     "redis-session": {"image": "redis:7.2-alpine", "port": 6379},
-    "elasticsearch": {"image": "docker.elastic.co/elasticsearch/elasticsearch:8.15.0", "port": 9200},
-    "clickhouse": {"image": "clickhouse/clickhouse-server:24.8", "port": 8123},
-    "otel-collector": {"image": "otel/opentelemetry-collector-contrib:0.110.0", "port": 4317},
+    "elasticsearch": {"kind": "StatefulSet", "image": "docker.elastic.co/elasticsearch/elasticsearch:8.15.0", "port": 9200},
+    "clickhouse": {"kind": "StatefulSet", "image": "clickhouse/clickhouse-server:24.8", "port": 8123},
+    # One collector pod per node: a DaemonSet.
+    "otel-collector": {"kind": "DaemonSet", "image": "otel/opentelemetry-collector-contrib:0.110.0", "port": 4317},
+    # The nightly database backup. Easy to forget: rotating the DB password breaks it at 02:00.
+    "db-backup": {"kind": "CronJob", "schedule": "0 2 * * *", "image": "postgres:16.4", "port": None,
+                  "calls": ["postgres-orders"], "secrets": {"PGPASSWORD": ("postgres-orders-credentials", "password")}},
 }
 
 # Secrets that many apps share. Defined once here so the client side and server side agree.
 PG_ORDERS = {"DB_PASSWORD": ("postgres-orders-credentials", "password")}
 PG_USERS = {"DB_PASSWORD": ("postgres-users-credentials", "password")}
 KAFKA = {"KAFKA_PASSWORD": ("kafka-credentials", "password")}
+
+# Secrets that live in Azure Key Vault and reach pods through the Secrets Store CSI driver.
+# One row per SecretProviderClass: name -> (Key Vault secret, synced K8s Secret, key in it).
+# The driver creates the synced Secret itself, so secrets.yaml does NOT define it. Any app that
+# reads that Secret must also mount the class (the driver only syncs while a pod mounts it).
+KEY_VAULT = "shop-prod-kv"
+SECRET_PROVIDER_CLASSES = {
+    "kafka-credentials-kv": ("kafka-client-password", "kafka-credentials", "password"),
+}
+# Where pods mount the CSI volume; each vault secret appears there as a file.
+CSI_MOUNT_PATH = "/mnt/secrets-store"
 
 APPS = {
     # Front door: the public API Ingress points here.
@@ -98,7 +117,10 @@ APPS = {
     "inventory-service": {"team": "team-catalog", "lang": "go", "calls": ["productcatalogservice", "warehouse-service", "kafka"], "secrets": KAFKA},
     "search-service": {"team": "team-catalog", "lang": "java", "calls": ["elasticsearch", "productcatalogservice"]},
     # search-indexer has no pipeline on purpose: its image is built somewhere we cannot see.
-    "search-indexer": {"team": "team-catalog", "lang": "java", "calls": ["kafka", "elasticsearch", "productcatalogservice"], "secrets": KAFKA, "pipeline": None},
+    # It also reads the Kafka password as a FILE from the Key Vault mount ('csi'), not from the
+    # synced Secret: the service you miss when you only check who reads secret/kafka-credentials.
+    "search-indexer": {"team": "team-catalog", "lang": "java", "calls": ["kafka", "elasticsearch", "productcatalogservice"],
+                       "csi": ["kafka-credentials-kv"], "pipeline": None},
     "review-service": {"team": "team-catalog", "lang": "python", "calls": ["user-service", "productcatalogservice"]},
     # Logistics. warehouse-service shares the orders database: a common real-world shortcut.
     "warehouse-service": {"team": "team-logistics", "lang": "go", "calls": ["postgres-orders"], "secrets": PG_ORDERS},
@@ -112,6 +134,9 @@ APPS = {
     "reporting-service": {"team": "team-data", "lang": "python", "calls": ["clickhouse"], "pipeline": "legacy"},
     # Internal admin website: the admin Ingress points here.
     "admin-portal": {"team": "team-platform", "lang": "node", "calls": ["reporting-service", "user-service", "order-service", "refund-service", "invoice-service"]},
+    # A first-party CronJob: builds the daily sales report and sends it out.
+    "nightly-report": {"team": "team-data", "lang": "python", "kind": "CronJob", "schedule": "30 3 * * *", "port": None,
+                       "calls": ["reporting-service", "clickhouse", "notification-service"]},
 }
 
 # Online Boutique services that get a pipeline (redis-cart is the public redis image, so it has none).
@@ -155,42 +180,97 @@ def port_of(service: str) -> int:
     return BOUTIQUE_PORTS.get(service, 8080)  # new apps (and unknown ones) use 8080
 
 
-def addr_env(service: str) -> str:
-    """'order-service' -> 'ORDER_SERVICE_ADDR' (the parser looks for env vars ending in _ADDR)."""
-    return service.upper().replace("-", "_") + "_ADDR"
+def call_env(service: str) -> dict:
+    """
+    The env var an app uses to reach `service`. Real apps write addresses in different
+    styles, so the sample does too (the parser understands all of them):
+      postgres-orders -> POSTGRES_ORDERS_URL=postgres://app@postgres-orders:5432/app   (URL with user)
+      elasticsearch   -> ELASTICSEARCH_URL=http://elasticsearch:9200                   (URL)
+      redis-session   -> REDIS_SESSION_HOST=redis-session                              (bare host)
+      everything else -> ORDER_SERVICE_ADDR=order-service:8080                         (host:port)
+    """
+    prefix = service.upper().replace("-", "_")  # 'order-service' -> 'ORDER_SERVICE'
+    if service.startswith("postgres-"):
+        return {"name": f"{prefix}_URL", "value": f"postgres://app@{service}:{port_of(service)}/app"}
+    if service in ("elasticsearch", "clickhouse"):
+        return {"name": f"{prefix}_URL", "value": f"http://{service}:{port_of(service)}"}
+    if service.startswith("redis-"):
+        return {"name": f"{prefix}_HOST", "value": service}
+    return {"name": f"{prefix}_ADDR", "value": f"{service}:{port_of(service)}"}
 
 
-def deployment(name: str, team: str, image: str, port: int, calls: list[str], secrets: dict, configmaps: list[str], first_party: bool) -> dict:
-    """Build one Deployment as a Python dict (yaml.safe_dump turns it into YAML)."""
-    # One env var per Service this app calls, e.g. ORDER_SERVICE_ADDR=order-service:8080.
-    env = [{"name": addr_env(c), "value": f"{c}:{port_of(c)}"} for c in calls]
+def csi_classes(spec: dict) -> list[str]:
+    """
+    The SecretProviderClasses a workload mounts: the ones listed under 'csi', plus every
+    class that syncs a Secret the workload reads (without the mount, that Secret never appears).
+    """
+    synced_by = {secret: spc for spc, (_, secret, _) in SECRET_PROVIDER_CLASSES.items()}  # {k8s Secret: class}
+    needed = list(spec.get("csi", []))
+    for secret, _ in spec.get("secrets", {}).values():
+        if secret in synced_by and synced_by[secret] not in needed:
+            needed.append(synced_by[secret])
+    return needed
+
+
+def workload(kind: str, name: str, team: str, image: str, port: int | None, calls: list[str], secrets: dict,
+             configmaps: list[str], first_party: bool, schedule: str = "", csi: list[str] | None = None) -> dict:
+    """Build one workload (Deployment, StatefulSet, DaemonSet or CronJob) as a Python dict."""
+    # One env var per Service this app calls (see call_env for the styles).
+    env = [call_env(c) for c in calls]
     if first_party:
         # Every app we write sends traces to the collector: a dependency most people forget.
-        env.append({"name": "OTEL_COLLECTOR_ADDR", "value": f"otel-collector:{port_of('otel-collector')}"})
+        # OTEL_EXPORTER_OTLP_ENDPOINT is the standard OpenTelemetry variable name.
+        env.append({"name": "OTEL_EXPORTER_OTLP_ENDPOINT", "value": f"http://otel-collector:{port_of('otel-collector')}"})
     # One env var per Secret key, read with secretKeyRef.
     for var, (secret, key) in secrets.items():
         env.append({"name": var, "valueFrom": {"secretKeyRef": {"name": secret, "key": key}}})
 
-    container = {"name": "server", "image": image, "ports": [{"containerPort": port}], "env": env}
+    container = {"name": "server" if port else "job", "image": image}
+    if port:
+        container["ports"] = [{"containerPort": port}]  # CronJobs serve nothing, so no port
+    container["env"] = env
     if configmaps:
         # envFrom loads every key of each ConfigMap as an env var.
         container["envFrom"] = [{"configMapRef": {"name": cm}} for cm in configmaps]
     container["resources"] = {"requests": {"cpu": "100m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}}
+    # One read-only mount per SecretProviderClass: Key Vault secrets show up there as files.
+    if csi:
+        container["volumeMounts"] = [{"name": spc, "mountPath": f"{CSI_MOUNT_PATH}/{spc}", "readOnly": True} for spc in csi]
 
     pod_spec = {"containers": [container]}
+    if csi:
+        # A CSI volume served by the Secrets Store driver, configured by the named SecretProviderClass.
+        pod_spec["volumes"] = [
+            {"name": spc, "csi": {"driver": "secrets-store.csi.k8s.io", "readOnly": True, "volumeAttributes": {"secretProviderClass": spc}}}
+            for spc in csi
+        ]
     if first_party:
         pod_spec = {"serviceAccountName": name, **pod_spec}  # put serviceAccountName first, like kubectl does
+    template = {"metadata": {"labels": {"app": name}}, "spec": pod_spec}
+    metadata = {"name": name, "labels": {"app": name, "team": team}}
 
-    return {
-        "apiVersion": "apps/v1",
-        "kind": "Deployment",
-        "metadata": {"name": name, "labels": {"app": name, "team": team}},
-        "spec": {
-            "replicas": 2 if first_party else 1,
-            "selector": {"matchLabels": {"app": name}},
-            "template": {"metadata": {"labels": {"app": name}}, "spec": pod_spec},
-        },
-    }
+    if kind == "CronJob":
+        # A CronJob creates a Job on a schedule; the Job runs the pod until it finishes.
+        template["spec"]["restartPolicy"] = "OnFailure"  # Jobs must not use the default 'Always'
+        return {
+            "apiVersion": "batch/v1",
+            "kind": "CronJob",
+            "metadata": metadata,
+            "spec": {"schedule": schedule, "jobTemplate": {"spec": {"template": template}}},
+        }
+
+    spec = {"selector": {"matchLabels": {"app": name}}, "template": template}
+    if kind == "Deployment":
+        spec = {"replicas": 2 if first_party else 1, **spec}
+    elif kind == "StatefulSet":
+        # serviceName = the Service that gives each pod a stable DNS name (kafka-0.kafka, ...).
+        # volumeClaimTemplates = one persistent disk per pod: why this is a StatefulSet.
+        spec = {"serviceName": name, "replicas": 3 if name == "kafka" else 1, **spec}
+        spec["volumeClaimTemplates"] = [
+            {"metadata": {"name": "data"}, "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "20Gi"}}}}
+        ]
+    # A DaemonSet has no replicas: Kubernetes runs one pod on every node.
+    return {"apiVersion": "apps/v1", "kind": kind, "metadata": metadata, "spec": spec}
 
 
 def service(name: str, port: int) -> dict:
@@ -290,6 +370,18 @@ def service_workflow(name: str, registry: str, lang: str, style: str) -> dict:
     }
 
 
+WORKLOAD_FILES = ("deployment.yaml", "statefulset.yaml", "daemonset.yaml", "cronjob.yaml")
+
+
+def write_workload(folder: Path, doc: dict) -> None:
+    """Write e.g. statefulset.yaml, and delete an old file of another kind (deployment.yaml) if the kind changed."""
+    keep = f"{doc['kind'].lower()}.yaml"
+    for old in WORKLOAD_FILES:
+        if old != keep and (folder / old).exists():
+            (folder / old).unlink()  # unlink = delete the file
+    write(folder / keep, doc)
+
+
 def write(path: Path, *docs: dict) -> None:
     """Write one or more YAML documents to a file, separated by '---'."""
     path.parent.mkdir(parents=True, exist_ok=True)  # create the folder if needed
@@ -299,23 +391,29 @@ def write(path: Path, *docs: dict) -> None:
 
 
 def main() -> None:
-    # --- Infrastructure: Deployment + Service, no ServiceAccount, no pipeline ---
+    # --- Infrastructure: workload + Service, no ServiceAccount, no pipeline ---
     for name, spec in INFRA.items():
-        write(
-            MANIFESTS / name / "deployment.yaml",
-            deployment(name, "team-platform", spec["image"], spec["port"], [], spec.get("secrets", {}), [], first_party=False),
+        kind = spec.get("kind", "Deployment")
+        write_workload(
+            MANIFESTS / name,
+            workload(kind, name, "team-platform", spec["image"], spec["port"], spec.get("calls", []), spec.get("secrets", {}), [],
+                     first_party=False, schedule=spec.get("schedule", ""), csi=csi_classes(spec)),
         )
-        write(MANIFESTS / name / "service.yaml", service(name, spec["port"]))
+        if spec["port"]:  # CronJobs have no Service
+            write(MANIFESTS / name / "service.yaml", service(name, spec["port"]))
 
-    # --- First-party apps: Deployment + Service + ServiceAccount + pipeline ---
+    # --- First-party apps: workload + Service + ServiceAccount + pipeline ---
     for name, spec in APPS.items():
         image = f"{OUR_REGISTRY}/{name}:1.0.0"
         configmaps = ["platform-config"] + spec.get("configmaps", [])  # every app loads platform-config
-        write(
-            MANIFESTS / name / "deployment.yaml",
-            deployment(name, spec["team"], image, 8080, spec["calls"], spec.get("secrets", {}), configmaps, first_party=True),
+        port = spec.get("port", 8080)  # None for CronJobs
+        write_workload(
+            MANIFESTS / name,
+            workload(spec.get("kind", "Deployment"), name, spec["team"], image, port, spec["calls"], spec.get("secrets", {}), configmaps,
+                     first_party=True, schedule=spec.get("schedule", ""), csi=csi_classes(spec)),
         )
-        write(MANIFESTS / name / "service.yaml", service(name, 8080))
+        if port:
+            write(MANIFESTS / name / "service.yaml", service(name, port))
         write(MANIFESTS / name / "serviceaccount.yaml", service_account(name))
         style = spec.get("pipeline", "reusable")  # default: the modern style
         if style:  # None = no pipeline in this repo
@@ -331,6 +429,31 @@ def main() -> None:
     for spec in [*INFRA.values(), *APPS.values()]:
         for secret, key in spec.get("secrets", {}).values():
             secret_keys.setdefault(secret, set()).add(key)  # setdefault: create the empty set the first time
+    for _, synced, _ in SECRET_PROVIDER_CLASSES.values():
+        secret_keys.pop(synced, None)  # the CSI driver creates these Secrets; no YAML for them
+    write(
+        MANIFESTS / "platform-shared" / "secretproviderclasses.yaml",
+        *[
+            {
+                "apiVersion": "secrets-store.csi.x-k8s.io/v1",
+                "kind": "SecretProviderClass",
+                "metadata": {"name": spc},
+                "spec": {
+                    "provider": "azure",
+                    "parameters": {
+                        "keyvaultName": KEY_VAULT,
+                        "tenantId": "00000000-0000-0000-0000-000000000000",  # fake placeholder
+                        "usePodIdentity": "false",
+                        # Azure's format: a YAML text holding 'array:', each entry again a small YAML text.
+                        "objects": "array:\n  - |\n    objectName: " + obj + "\n    objectType: secret\n",
+                    },
+                    # Also copy the value into a normal Kubernetes Secret, for apps that read env vars.
+                    "secretObjects": [{"secretName": synced, "type": "Opaque", "data": [{"objectName": obj, "key": key}]}],
+                },
+            }
+            for spc, (obj, synced, key) in SECRET_PROVIDER_CLASSES.items()
+        ],
+    )
     write(
         MANIFESTS / "platform-shared" / "secrets.yaml",
         *[

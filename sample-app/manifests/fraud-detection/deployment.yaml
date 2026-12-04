@@ -26,10 +26,10 @@ spec:
         env:
         - name: USER_SERVICE_ADDR
           value: user-service:8080
-        - name: REDIS_SESSION_ADDR
-          value: redis-session:6379
-        - name: OTEL_COLLECTOR_ADDR
-          value: otel-collector:4317
+        - name: REDIS_SESSION_HOST
+          value: redis-session
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://otel-collector:4317
         - name: FRAUD_MODEL_API_KEY
           valueFrom:
             secretKeyRef:

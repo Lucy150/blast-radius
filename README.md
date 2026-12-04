@@ -7,7 +7,7 @@ Built for the [Relate by Neo4j Hackathon](https://relate.devpost.com/). *(Draft 
 
 ### ▶ [Try it in your browser, no install](https://lucy150.github.io/blast-radius/)
 Pick a change (rotate a database password, edit the shared CI workflow, retire an old
-GitHub Action) and watch the impact spread across 44 services, their public URLs, teams
+GitHub Action) and watch the impact spread across 46 workloads, their public URLs, teams
 and pipelines. Each answer shows the exact Cypher query Relate ran.
 
 [![Blast Radius showcase: rotating a database password reaches 13 services and 3 public URLs](docs/screenshot.png)](https://lucy150.github.io/blast-radius/)
@@ -16,6 +16,12 @@ and pipelines. Each answer shows the exact Cypher query Relate ran.
 Someone rotates a Secret on a Friday evening. The service that reads it restarts, and so do
 the three services that call it. Nobody knew they were connected. The answer was in the YAML,
 but spread across dozens of files.
+
+It is harder still when the secret lives in **Azure Key Vault** and reaches pods through the
+Secrets Store CSI driver (a `SecretProviderClass`). Pods only pick up the new value when they
+restart, and some read the synced Kubernetes Secret while others read the mounted file. Miss one
+restart and that service keeps the old password. Blast Radius follows both paths, from the vault
+secret to every pod that needs a restart.
 
 The same happens in CI: someone edits the shared build workflow, or GitHub retires an old
 action version, and thirty pipelines break at once. Blast Radius puts the pipelines in the
@@ -27,33 +33,55 @@ pipelines does this change reach?*
 Kubernetes YAML  ->  parse.py  ->  nodes + edges  ->  graph.py  ->  data/blast-radius.rl (Relate)
 GitHub Actions  ---^                                                     |
                                                                          |
-                                       queries.py (Cypher)  <------------+
-                                            |
-                                  CLI today, AI agent over MCP next
+                     queries.py (Cypher)  <-------------------------------+
+                          |                                              |
+            CLI · JSON · showcase page              relate serve --mcp (read-only) -> AI agents
 ```
 
 ### The graph model
 | From | Relationship | To | Comes from |
 |---|---|---|---|
-| Team | `OWNS` | Deployment | `team` label |
-| Deployment | `RUNS` | Image | `containers[].image` |
-| Deployment | `RUNS_AS` | ServiceAccount | `serviceAccountName` |
-| Deployment | `USES` | Secret / ConfigMap | `env.valueFrom`, `envFrom`, `volumes` |
-| Deployment | `CALLS` | Service | env vars ending in `_ADDR` (`host:port`) |
-| Service | `SELECTS` | Deployment | Service selector matches pod labels |
+| Team | `OWNS` | Workload | `team` label |
+| Workload | `RUNS` | Image | `containers[].image` |
+| Workload | `RUNS_AS` | ServiceAccount | `serviceAccountName` |
+| Workload | `USES` | Secret / ConfigMap | `env.valueFrom`, `envFrom`, `volumes` |
+| Workload | `CALLS` | Service | env vars ending in `_ADDR`, `_URL`, `_URI`, `_HOST`, `_ENDPOINT` whose value names an in-cluster Service (`cart:7070`, `postgres://app@postgres-orders:5432/db`, `http://otel-collector:4317`) |
+| Service | `SELECTS` | Workload | Service selector matches pod labels |
 | Ingress | `ROUTES_TO` | Service | Ingress rules |
-| Deployment | `DEPENDS_ON` | Deployment | derived: `CALLS` + `SELECTS` |
-| Workflow | `BUILDS` | Image | `docker/build-push-action` tags, `docker build -t` in `run:`, or `with: image:` passed to a reusable workflow. Matched to Deployments by image repository (tag ignored) |
+| Workload | `USES` (`via: csi`) | SecretProviderClass | CSI volume `volumeAttributes.secretProviderClass` |
+| SecretProviderClass | `FETCHES` | VaultSecret | `parameters.objects` (Azure Key Vault, AWS) or `parameters.secrets` (GCP) |
+| SecretProviderClass | `SYNCS` | Secret | `secretObjects` (the driver creates that Secret) |
+| Workload | `DEPENDS_ON` | Workload | derived: `CALLS` + `SELECTS` |
+| Workflow | `BUILDS` | Image | `docker/build-push-action` tags, `docker build -t` in `run:`, or `with: image:` passed to a reusable workflow. Matched to workloads by image repository (tag ignored) |
+| | | | **Workload** = Deployment, StatefulSet, DaemonSet, CronJob or Job (the real kind is in the `kind` property) |
 | Workflow | `REUSES` | Workflow | a job with `uses: ./.github/workflows/<file>.yml` |
 | Workflow | `USES_ACTION` | Action | a step with `uses: owner/action@version` |
 
-## Relate mode: single file
+## Relate mode: single file, embedded + MCP server
 The graph is stored in **one file, `data/blast-radius.rl`**, because:
 - judges (and teammates) can download one file and inspect it,
 - the impact commands open it **read-only**, so querying can never change it,
 - `ingest` rebuilds it from the YAML, so it always matches the manifests.
 
+The same file is used two ways:
+- **Embedded** (Python package `relate-db`): `ingest` writes it, and the CLI and showcase page query it.
+- **MCP server** (Relate CLI): `relate serve --mcp stdio --database data/blast-radius.rl --read-only`
+  gives AI agents the graph as context. They get `get_schema` and `read_cypher`, and no write tool.
+
 Tests use `:memory:` mode so they never touch the real file.
+
+## Ask the graph from an AI agent
+1. Install the Relate CLI ([instructions](https://relatedb.ai/docs/get-started/install.md)):
+   `irm https://relatedb.ai/install.ps1 | iex` on Windows, `curl -sSfL https://relatedb.ai/install.sh | bash` on macOS/Linux.
+2. Open this repo in Claude Code (or Cursor, Codex, Gemini CLI). `.mcp.json` registers the
+   read-only Relate server. Approve it when asked.
+3. Ask in plain English, for example:
+   - *"Read AGENTS.md. Is it safe to rotate postgres-orders-credentials on a Friday? Who do I warn?"*
+   - *"Which services would go down if otel-collector fails, and which of them are public?"*
+   - *"Which pipelines still use old action versions, and what do they ship?"*
+
+The agent writes its own Cypher against the graph. [AGENTS.md](AGENTS.md) gives it the graph
+model and a tested query cookbook (`tests/test_agents_doc.py` runs every example).
 
 ## Setup
 Requires Python 3.10+.
@@ -77,8 +105,10 @@ pip install -r requirements.txt
 python -m blast_radius demo                                   # build the graph + example reports
 python -m blast_radius impact secret/redis-cart-auth          # one report
 python -m blast_radius impact secret/postgres-orders-credentials  # shared DB -> 3 public URLs
-python -m blast_radius impact workflow/_build-and-push        # shared CI workflow -> 31 services
+python -m blast_radius impact workflow/_build-and-push        # shared CI workflow -> 32 workloads
+python -m blast_radius impact statefulset/kafka               # any kind works: deployment/, statefulset/, cronjob/ ...
 python -m blast_radius impact action/actions/checkout@v3      # who still pins an old action?
+python -m blast_radius impact vaultsecret/shop-prod-kv/kafka-client-password  # rotate an Azure Key Vault secret
 python -m blast_radius --json impact configmap/platform-config  # JSON for scripts / agents
 python -m blast_radius missing                                # Services called but not deployed
 python -m blast_radius stats
@@ -92,13 +122,38 @@ pytest                                                        # run the tests
 - Graph: `data/blast-radius.rl`
 - Showcase page: `docs/index.html`, generated from the graph by `python -m blast_radius site` and
   served by GitHub Pages. It holds a pre-computed impact report for every Secret, ConfigMap,
-  Deployment, Workflow and Action, so it works without a server.
+  Workload, Workflow and Action, so it works without a server.
+
+### Helm charts
+Blast Radius reads plain Kubernetes YAML. For a Helm chart, render it first, then ingest the output:
+```bash
+helm template my-release ./charts/my-app -f values-prod.yaml --output-dir rendered/
+python -m blast_radius ingest --manifests rendered/ --workflows .github/workflows
+```
+Kustomize works the same way: `kubectl kustomize overlays/prod > rendered/all.yaml`.
+
+### Rebuilding while an agent is connected
+The MCP server keeps `data/blast-radius.rl` open, and on Windows that blocks `ingest` from rewriting
+it. Disable the `relate` server (Claude Code: `/mcp`), run `ingest`, then enable it again.
+
+## Limitations
+- **Namespaces**: calls are resolved inside the caller's namespace. An address like
+  `orders-api.orders.svc.cluster.local` is read as `orders-api` in the caller's own namespace.
+- **Calls are found in env vars only**: addresses inside ConfigMap files or app config are not parsed.
+- **Workload names** must be unique per namespace across kinds (a Deployment and a StatefulSet with
+  the same name would be merged into one node).
+- **SecretProviderClass**: vault object names are read from `parameters.objects` (Azure Key Vault,
+  AWS) or `parameters.secrets` (GCP); the sample is tested with the Azure format. The report lists
+  every pod that reads the secret, but it cannot tell whether an app reloads a changed file by
+  itself, so treat the list as "restart these".
+- **Workflows**: the image a reusable workflow builds must be passed as `with: image:`; other inputs
+  and `${{ }}` expressions are not evaluated.
 
 ## Credits and tools used
 - [Relate](https://relatedb.ai) (Apache 2.0) - embedded Cypher graph database, Python package `relate-db`
 - Sample data: Google's [Online Boutique](https://github.com/GoogleCloudPlatform/microservices-demo) (Apache 2.0), modified
 - PyYAML, rich, pytest
-- AI assistance: the starter code was generated by Claude (Anthropic); later work is mine unless marked. Full breakdown in [AI_USAGE.md](AI_USAGE.md)
+- AI assistance: Claude and Claude Code (Anthropic)
 
 ## License
 MIT - see `LICENSE`.

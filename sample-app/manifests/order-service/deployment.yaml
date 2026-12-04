@@ -24,8 +24,8 @@ spec:
         ports:
         - containerPort: 8080
         env:
-        - name: POSTGRES_ORDERS_ADDR
-          value: postgres-orders:5432
+        - name: POSTGRES_ORDERS_URL
+          value: postgres://app@postgres-orders:5432/app
         - name: KAFKA_ADDR
           value: kafka:9092
         - name: PAYMENTSERVICE_ADDR
@@ -36,8 +36,8 @@ spec:
           value: pricing-service:8080
         - name: FRAUD_DETECTION_ADDR
           value: fraud-detection:8080
-        - name: OTEL_COLLECTOR_ADDR
-          value: otel-collector:4317
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://otel-collector:4317
         - name: DB_PASSWORD
           valueFrom:
             secretKeyRef:
@@ -58,3 +58,14 @@ spec:
           limits:
             cpu: 500m
             memory: 512Mi
+        volumeMounts:
+        - name: kafka-credentials-kv
+          mountPath: /mnt/secrets-store/kafka-credentials-kv
+          readOnly: true
+      volumes:
+      - name: kafka-credentials-kv
+        csi:
+          driver: secrets-store.csi.k8s.io
+          readOnly: true
+          volumeAttributes:
+            secretProviderClass: kafka-credentials-kv
