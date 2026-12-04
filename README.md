@@ -30,6 +30,32 @@ action version, and thirty pipelines break at once. Blast Radius puts the pipeli
 same graph, so one question covers both: *which running services, public URLs, teams and
 pipelines does this change reach?*
 
+## Why a graph?
+Impact questions are **paths**, and the paths have two awkward properties:
+
+- **They cross many kinds of things.** "GitHub retires `actions/checkout@v3`: who can't ship, and
+  which public sites are behind them?" walks through six kinds of resources:
+  `Action <- (reusable) Workflow <- Workflow -> Image <- Workload <- Workload <- Service <- Ingress`,
+  plus a seventh, the `Team` owners. The graph has 12 node labels and 13 relationship types.
+- **They have no fixed length.** A pipeline may call a reusable workflow that calls another one,
+  and a service may be called by a service that is called by the frontend. In the sample data,
+  `loadgenerator` never reads the orders database password, but it is 3 service calls
+  away from a service that does.
+
+In Cypher, both are one pattern. `*0..5` and `*0..6` mean "follow this arrow any number of
+times, up to 5 or 6":
+```cypher
+MATCH (w:Workflow)-[:REUSES*0..5]->(:Workflow)-[:USES_ACTION]->(:Action {name: 'actions/checkout@v3'})
+MATCH (w)-[:BUILDS]->(:Image)<-[:RUNS]-(hit:Workload)
+MATCH (front:Workload)-[:DEPENDS_ON*0..6]->(hit)
+MATCH (ing:Ingress)-[:ROUTES_TO]->(:Service)-[:SELECTS]->(front)
+RETURN DISTINCT ing.name, collect(DISTINCT hit.name)
+```
+In SQL this would be recursive joins across about a dozen tables, and a script would need new
+code for every new question. With a graph, a **new question is just a new pattern**. That is why
+an AI agent can answer questions nobody wrote code for: the query above is a shortened version of
+one Claude wrote itself through the Relate MCP server (see the demo video).
+
 ## How it works
 ```
 Kubernetes YAML  ->  parse.py  ->  nodes + edges  ->  graph.py  ->  data/blast-radius.rl (Relate)
